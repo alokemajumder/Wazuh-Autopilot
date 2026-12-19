@@ -28,7 +28,7 @@ Wazuh Autopilot is a single platform (FastAPI backend, Strands agent swarm, web 
 
 **Please do not report security vulnerabilities through public GitHub issues.**
 
-Instead, please report them via email to: security@gensecai.com
+Instead, please report them via email to: hello@alokemajumder.com
 
 Include the following information:
 
