@@ -47,7 +47,7 @@ jobs:
           test "v$v" = "${{ github.event.release.tag_name }}" || { echo "config.py VERSION $v does not match tag ${{ github.event.release.tag_name }}"; exit 1; }
       - name: Build
         run: pip install build twine && python -m build && twine check --strict dist/*
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist
           path: dist/
