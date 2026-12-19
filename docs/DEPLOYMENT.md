@@ -76,6 +76,14 @@ AUTOPILOT_DATA_DIR=/var/lib/wazuh-autopilot DATABASE_URL=postgresql+psycopg://â€
   wazuh-autopilot serve --host 127.0.0.1 --port 8480
 ```
 
+`uv tool install "wazuh-autopilot[postgres]"` or `pipx install "wazuh-autopilot[postgres]"` does the same in an environment of its own.
+
+The package declares version ranges, so pip picks the newest Strands and `mcp` releases inside them. The Docker image installs the exact versions in `backend/requirements.txt` that CI tested. To install those exact versions with pip, list that file next to the package. Replace `<version>` with the release, for example `3.3.2`:
+
+```bash
+pip install -r https://raw.githubusercontent.com/alokemajumder/Wazuh-Autopilot/v<version>/backend/requirements.txt "wazuh-autopilot==<version>"
+```
+
 `serve` reads the same environment variables as the container. Add `--proxy-headers` behind a reverse proxy. The `[postgres]` extra pulls in the PostgreSQL driver. Without `DATABASE_URL`, SQLite in the data folder is used, which is fine for evaluation, not for production. The data folder is `AUTOPILOT_DATA_DIR`, else `--data-dir`, else `$XDG_DATA_HOME/wazuh-autopilot` (usually `~/.local/share/wazuh-autopilot`).
 
 `wazuh-autopilot demo` starts the mock fleet and the platform in demo mode on port 8080, with data in `â€¦/wazuh-autopilot/demo`.

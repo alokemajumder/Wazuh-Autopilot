@@ -52,9 +52,11 @@ open http://localhost:8480     # admin@autopilot.local / Autopilot!2026
 Or with pip, no Docker or clone needed (Python 3.11+):
 
 ```bash
-pip install wazuh-autopilot
+pip install wazuh-autopilot    # or: uv tool install wazuh-autopilot / pipx install wazuh-autopilot
 wazuh-autopilot demo           # http://127.0.0.1:8080, same login
 ```
+
+`uv tool install` and `pipx` give the command its own environment, so its dependencies can't clash with anything else you have installed.
 
 The demo runs against a simulated Wazuh fleet (`mock-wazuh/`: same tools and schemas as the real MCP server, live alerts, two planted compromises) and a scripted demo model, so it needs neither Wazuh nor an LLM key. Tool calls, policy decisions, approvals, execution and verification are all real. To see real reasoning, pick a model in **Settings → Models**.
 
@@ -114,7 +116,7 @@ Details in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 ## Repository layout
 
 ```
-backend/        FastAPI + Strands swarm, policy engine, executor (Python 3.12)
+backend/        FastAPI + Strands swarm, policy engine, executor (Python 3.11–3.13)
   wazuh_autopilot/          the Python package (published to PyPI as wazuh-autopilot)
     skills/                37 SKILL.md skills
   tests/        pytest suite

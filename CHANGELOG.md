@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.3.2] - 2026-12-19
+
+### Changed
+- The PyPI package declares version ranges for its Strands dependencies (`strands-agents>=1.70,<2`, `strands-agents-evals>=1.14,<2`) instead of exact pins, so `pip install wazuh-autopilot` no longer conflicts with other packages in the same environment. The Docker image and CI still install the exact versions in `backend/requirements.txt`, and `test_packaging.py` checks that every pin falls inside its range. DEPLOYMENT.md shows how to install those exact versions with pip.
+- The README, QUICKSTART and DEPLOYMENT mention `uv tool install` and `pipx`, which give the command an environment of its own.
+- The README drops the static "72 passing" tests badge, which had gone stale. The CI badge shows whether the tests pass (#36, #40).
+- `.env.example` names `alokemajumder/Wazuh-MCP-Server` v5.2.4 in place of the old `gensecaihq` v4.3.0 reference (#37, #39).
+
+### Added
+- CI runs the backend tests on Python 3.11, 3.12 and 3.13, the versions the package claims, instead of 3.12 only.
+- An advisory CI job, `backend-latest`, installs the newest dependency releases inside the pyproject ranges and runs the tests. It also runs weekly, so an upstream release that breaks pip installs shows up before users report it.
+- The publish workflow smoke-tests the wheel on Python 3.11, 3.12 and 3.13. It also installs 3.3.1 from PyPI, runs the demo, upgrades in place to the new wheel and checks that the data and setup state survive. PyPI upload waits for all of these.
+- Dependabot opens weekly update PRs for the backend requirements (the Strands packages and `mcp` together), the UI, GitHub Actions and the Dockerfile.
+- SECURITY.md describes the PyPI attestations that trusted publishing already attaches. CONTRIBUTING.md has a yank policy for broken releases and explains where dependency versions live.
+
 ## [3.3.1] - 2026-12-19
 
 ### Changed
@@ -468,7 +483,8 @@ Wazuh Autopilot is now a Strands Agents platform. This is a breaking change: the
   - Responder Agent
   - Reporting Agent
 
-[Unreleased]: https://github.com/alokemajumder/Wazuh-Autopilot/compare/v3.3.1...HEAD
+[Unreleased]: https://github.com/alokemajumder/Wazuh-Autopilot/compare/v3.3.2...HEAD
+[3.3.2]: https://github.com/alokemajumder/Wazuh-Autopilot/compare/v3.3.1...v3.3.2
 [3.3.1]: https://github.com/alokemajumder/Wazuh-Autopilot/compare/v3.3.0...v3.3.1
 [3.3.0]: https://github.com/alokemajumder/Wazuh-Autopilot/compare/v3.2.0...v3.3.0
 [3.2.0]: https://github.com/alokemajumder/Wazuh-Autopilot/compare/v3.1.1...v3.2.0

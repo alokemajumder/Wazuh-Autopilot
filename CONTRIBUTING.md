@@ -77,7 +77,7 @@ feat: Add Teams integration support
 
 ### Prerequisites
 
-- Python 3.12, Node.js 22, Docker (for the demo stack)
+- Python 3.12 (3.11 and 3.13 work too; CI tests all three), Node.js 22, Docker (for the demo stack)
 
 ### Local Development
 
@@ -155,6 +155,12 @@ Wazuh-Autopilot/
 2. Move the `[Unreleased]` entries in `CHANGELOG.md` under the new version
 3. Tag the release `vX.Y.Z` and push the tag
 4. Create a GitHub release from the tag. Publishing it runs `.github/workflows/publish.yml`, which builds the console into the wheel, checks that the tag matches `VERSION`, smoke-tests the wheel and uploads to PyPI through trusted publishing (the `pypi` environment). No token is involved.
+
+Before tagging, check that the `upgrade` job in `publish.yml` starts from a release that's on PyPI.
+
+If a release turns out broken, yank it on PyPI (project → Manage → the version → Options → Yank) with a reason, and ship the fix as the next patch version. PyPI never accepts the same file name twice, so a version can't be re-uploaded. A yanked version still installs when someone pins it exactly.
+
+Dependencies live in two places. `backend/requirements.txt` holds the exact versions the Docker image and CI use. `pyproject.toml` holds the ranges pip users get. `test_packaging.py` fails if a pin falls outside its range. The `backend-latest` CI job tests against the newest releases inside the ranges, and runs weekly as well. Dependabot opens update PRs for `requirements.txt`, the UI, the Actions and the Dockerfile.
 
 To build the package locally:
 

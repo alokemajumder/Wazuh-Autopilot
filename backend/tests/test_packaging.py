@@ -5,6 +5,8 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
 from wazuh_autopilot import cli, config
 
@@ -12,18 +14,29 @@ ROOT = Path(__file__).resolve().parents[2]
 PYPROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text())
 
 
-def _name(req: str) -> str:
-    return re.split(r"[\[<>=!~ ;]", req.strip(), maxsplit=1)[0].lower()
-
-
 def test_dependencies_match_requirements_txt():
-    """The container installs requirements.txt; the wheel declares pyproject deps. Keep them identical."""
-    reqs = [line.strip() for line in (ROOT / "backend" / "requirements.txt").read_text().splitlines()
-            if line.strip() and not line.startswith("#")]
+    """The container installs requirements.txt; the wheel declares pyproject ranges.
+
+    Same packages and extras on both sides, and every version requirements.txt
+    allows must also satisfy the pyproject range, so the tested pins are installable from PyPI.
+    """
+    reqs = {}
+    for line in (ROOT / "backend" / "requirements.txt").read_text().splitlines():
+        if line.strip() and not line.startswith("#"):
+            r = Requirement(line.strip())
+            reqs[canonicalize_name(r.name)] = r
     project = PYPROJECT["project"]
-    declared = project["dependencies"] + project["optional-dependencies"]["postgres"]
-    assert sorted(declared) == sorted(reqs)
-    assert {_name(r) for r in project["optional-dependencies"]["postgres"]} == {"psycopg"}
+    declared = {canonicalize_name(Requirement(d).name): Requirement(d)
+                for d in project["dependencies"] + project["optional-dependencies"]["postgres"]}
+    assert declared.keys() == reqs.keys()
+    for name, pinned in reqs.items():
+        ranged = declared[name]
+        assert ranged.extras == pinned.extras, name
+        exact = [s.version for s in pinned.specifier if s.operator == "=="]
+        lows = exact or [s.version for s in pinned.specifier if s.operator == ">="]
+        for v in lows:
+            assert ranged.specifier.contains(v, prereleases=True), f"{name} {v} is outside pyproject {ranged.specifier}"
+    assert {canonicalize_name(Requirement(r).name) for r in project["optional-dependencies"]["postgres"]} == {"psycopg"}
 
 
 def test_version_comes_from_config():

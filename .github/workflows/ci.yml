@@ -13,21 +13,48 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    - cron: "17 6 * * 1"   # Mondays: re-run against the newest dependency releases
 
 jobs:
   backend:
-    name: Backend tests
+    name: Backend tests (Python ${{ matrix.python }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The versions pyproject.toml lists in its classifiers.
+        python: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
           cache: pip
           cache-dependency-path: backend/requirements*.txt
       - name: Install
         working-directory: backend
         run: pip install -r requirements-dev.txt
+      - name: Test
+        working-directory: backend
+        run: pytest -q
+
+  backend-latest:
+    # pip users get the newest releases inside the pyproject ranges, not the
+    # requirements.txt pins. This catches an upstream release that breaks us.
+    # Advisory: it does not block a merge, and the weekly run reports it.
+    name: Backend tests (latest dependencies)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install from pyproject ranges
+        env:
+          WAZUH_AUTOPILOT_ALLOW_NO_UI: "1"
+        run: pip install --upgrade ".[postgres]" "pytest>=8" "packaging>=24" && pip freeze | grep -iE '^(strands|mcp|fastapi|sqlalchemy|pydantic)'
       - name: Test
         working-directory: backend
         run: pytest -q

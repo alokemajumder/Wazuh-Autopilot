@@ -21,7 +21,8 @@ Wazuh Autopilot is a single platform (FastAPI backend, Strands agent swarm, web 
 5. **RBAC.** Administrator, SOC Manager, Incident Responder, SOC Analyst and Auditor roles, with permissions checked server-side on every endpoint. Scoped API tokens (`apk_…`) are stored hashed.
 6. **Audit log.** Logins, failed logins, policy and settings changes, proposals, refusals, approvals, executions, verifications and rollbacks are all recorded with actor and IP.
 7. **Secrets.** API keys and webhook tokens are masked in API responses and never written to logs. Passwords use PBKDF2-SHA256.
-8. **Deployment defaults.** Non-root container user; the UI/API (8480) binds to `127.0.0.1` by default; `?token=` query credentials are redacted from access logs; alert content is treated as untrusted and wrapped as data in agent prompts (OWASP LLM01).
+8. **Signed releases.** PyPI files are uploaded by `.github/workflows/publish.yml` through trusted publishing, with no stored token, and carry PyPI attestations that tie each file to that workflow and this repository. PyPI shows them under "Verified details". The raw provenance for each file is at `https://pypi.org/integrity/wazuh-autopilot/<version>/<file name>/provenance`.
+9. **Deployment defaults.** Non-root container user; the UI/API (8480) binds to `127.0.0.1` by default; `?token=` query credentials are redacted from access logs; alert content is treated as untrusted and wrapped as data in agent prompts (OWASP LLM01).
 
 ## Reporting a Vulnerability
 

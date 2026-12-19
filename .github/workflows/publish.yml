@@ -47,7 +47,28 @@ jobs:
           test "v$v" = "${{ github.event.release.tag_name }}" || { echo "config.py VERSION $v does not match tag ${{ github.event.release.tag_name }}"; exit 1; }
       - name: Build
         run: pip install build twine && python -m build && twine check --strict dist/*
-      - name: Smoke test the wheel
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  smoke:
+    name: Smoke test (Python ${{ matrix.python }})
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install the wheel and run the demo
         run: |
           python -m venv /tmp/wheel && /tmp/wheel/bin/pip install dist/*.whl
           /tmp/wheel/bin/wazuh-autopilot --version
@@ -55,15 +76,53 @@ jobs:
           (cd /tmp && XDG_DATA_HOME=/tmp/xdg /tmp/wheel/bin/wazuh-autopilot demo --port 8090 --mock-port 3909 > /tmp/demo.log 2>&1 &)
           for i in $(seq 1 60); do curl -sf localhost:8090/health && break; sleep 2; done
           curl -sf localhost:8090/ | grep -q '<div id="root">' || { cat /tmp/demo.log; exit 1; }
-      - uses: actions/upload-artifact@v4
+
+  upgrade:
+    # An existing pip install upgraded in place must keep its data directory
+    # and database working. Starts from 3.3.1; move it forward from time to time.
+    name: Upgrade from 3.3.1
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
         with:
           name: dist
           path: dist/
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run 3.3.1, upgrade, run again
+        env:
+          XDG_DATA_HOME: /tmp/xdg
+        run: |
+          set -e
+          db=/tmp/xdg/wazuh-autopilot/demo/autopilot.db
+          up() {
+            (cd /tmp && exec /tmp/up/bin/wazuh-autopilot demo --port 8091 --mock-port 3910 > /tmp/up-$1.log 2>&1) &
+            pid=$!
+            for i in $(seq 1 60); do curl -sf localhost:8091/health > /tmp/health-$1.json && break; sleep 2; done
+            curl -sf localhost:8091/api/v1/setup/status > /tmp/setup-$1.json || { cat /tmp/up-$1.log; exit 1; }
+            kill -INT $pid; wait $pid || true
+          }
+          python -m venv /tmp/up && /tmp/up/bin/pip install "wazuh-autopilot==3.3.1"
+          up old
+          test -s "$db"
+          /tmp/up/bin/pip install --upgrade dist/*.whl
+          up new
+          cat /tmp/health-old.json /tmp/health-new.json /tmp/setup-old.json /tmp/setup-new.json
+          new=$(/tmp/up/bin/wazuh-autopilot --version | awk '{print $2}')
+          grep -q "\"version\":\"$new\"" /tmp/health-new.json
+          python - <<'PY'
+          import json
+          old, new = (json.load(open(f"/tmp/setup-{k}.json")) for k in ("old", "new"))
+          assert new["setup_complete"] == old["setup_complete"], (old, new)
+          assert new["org_name"] == old["org_name"], (old, new)
+          PY
 
   publish:
     name: Upload to PyPI
     if: github.event_name == 'release'
-    needs: build
+    needs: [build, smoke, upgrade]
     runs-on: ubuntu-latest
     environment:
       name: pypi

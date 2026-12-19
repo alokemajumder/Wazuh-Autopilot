@@ -1,4 +1,6 @@
 # Wazuh Autopilot backend
+# The Docker image and CI install these exact versions. pyproject.toml declares
+# ranges for pip installs; every pin here must fall inside its range there.
 # The PyPI package is "strands-agents" ("strands" is an unrelated project).
 strands-agents[otel,openai,anthropic,ollama,litellm]==1.70.0
 strands-agents-evals==1.14.0

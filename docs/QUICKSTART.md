@@ -29,7 +29,7 @@ Stop it with `docker compose -f docker-compose.yml -f docker-compose.demo.yml do
 ### Without Docker
 
 ```bash
-pip install wazuh-autopilot      # Python 3.11+
+pip install wazuh-autopilot      # Python 3.11+; or uv tool install / pipx install
 wazuh-autopilot demo
 ```
 

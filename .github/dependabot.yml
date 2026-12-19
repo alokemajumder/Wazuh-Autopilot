@@ -1,0 +1,31 @@
+# Weekly update PRs. The Strands packages and mcp move together: strands-agents
+# caps mcp (1.70.0 requires mcp<2.4), so they are grouped into one PR.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /backend
+    schedule:
+      interval: weekly
+    groups:
+      strands:
+        patterns: ["strands-agents*", "mcp"]
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: npm
+    directory: /ui
+    schedule:
+      interval: weekly
+    groups:
+      ui-minor:
+        update-types: [minor, patch]
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly

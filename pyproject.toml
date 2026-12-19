@@ -27,8 +27,8 @@ classifiers = [
 ]
 # Keep in step with backend/requirements.txt (tests/test_packaging.py checks it).
 dependencies = [
-  "strands-agents[otel,openai,anthropic,ollama,litellm]==1.70.0",
-  "strands-agents-evals==1.14.0",
+  "strands-agents[otel,openai,anthropic,ollama,litellm]>=1.70,<2",
+  "strands-agents-evals>=1.14,<2",
   "mcp>=2.3,<2.4",
   "fastapi>=0.115,<1",
   "uvicorn[standard]>=0.30",
