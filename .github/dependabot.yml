@@ -6,6 +6,10 @@ updates:
     directory: /backend
     schedule:
       interval: weekly
+    # Only touch a requirement when a new release falls outside it (the exact
+    # Strands pins, the mcp cap). Raising a ">=" floor the range already
+    # allows changes nothing that gets installed.
+    versioning-strategy: increase-if-necessary
     groups:
       strands:
         patterns: ["strands-agents*", "mcp"]
