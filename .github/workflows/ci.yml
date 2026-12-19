@@ -111,7 +111,7 @@ jobs:
       - name: Build mock-wazuh image
         run: docker build -t wazuh-autopilot-mock-wazuh:${{ github.sha }} mock-wazuh
       - name: Scan platform image
-        uses: aquasecurity/trivy-action@0.35.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: wazuh-autopilot:${{ github.sha }}
           format: table
