@@ -37,7 +37,7 @@ jobs:
         run: npm ci && npm run build
       - name: Bundle console into the package
         run: rm -rf backend/wazuh_autopilot/ui_dist && cp -R ui/dist backend/wazuh_autopilot/ui_dist
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Version matches the release tag
@@ -65,7 +65,7 @@ jobs:
         with:
           name: dist
           path: dist/
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
       - name: Install the wheel and run the demo
@@ -88,7 +88,7 @@ jobs:
         with:
           name: dist
           path: dist/
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Run 3.3.1, upgrade, run again
