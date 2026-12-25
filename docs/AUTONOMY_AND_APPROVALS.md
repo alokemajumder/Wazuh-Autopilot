@@ -20,7 +20,7 @@ Set the global level in **Autonomy Policy**. Two more controls narrow it:
 
 A proposal's type, target, params, confidence and rationale come from the model. Everything that decides whether it runs is deterministic:
 
-- **Grounding.** Autonomous execution needs the target in a structured field of the case's Wazuh alerts: the source IP for IP blocks, the agent ID for host actions, and agent plus user for `disable_user`. These come from Wazuh, not from model text. A target the alerts don't mention, or a proposal with no case, goes to a human however confident the model is. Confidence stays a second gate, not the only one.
+- **Grounding.** Autonomous execution needs the target in a structured field of the case's Wazuh alerts: the source IP (and the agent the block lands on) for IP blocks, the agent ID for host actions, and agent plus user for `disable_user`. A process ID for `kill_process` or a path for `quarantine_file` has to appear in an alert from that agent in the case. These come from Wazuh, not from model text. A run that is working an incident proposes for that incident: citing another incident's number doesn't borrow its alerts, and `create_case` can't move alerts out of another incident. A target the alerts don't mention, or a proposal with no case, goes to a human however confident the model is. Confidence stays a second gate, not the only one.
 - **IP targets** must be one address. CIDR ranges, hostnames, loopback, unspecified and multicast addresses are refused. Private and other non-public addresses can be proposed but always go to a human.
 - **Protected hostnames** also cover the agent IDs that Wazuh has reported for them, so protecting `dc-01` stops an isolate aimed at its agent ID.
 - **Cases.** Agents can set a case up to `resolved`. Only a human sets `closed` or `false_positive`. Agents can raise severity but can't lower it below the rule-derived severity of the case's Wazuh alerts.
@@ -29,9 +29,10 @@ A proposal's type, target, params, confidence and rationale come from the model.
 Also available:
 
 - **Protected targets**: IPs/CIDRs, hostnames, usernames and Wazuh agent IDs that are refused outright (default: `127.0.0.1`, `dc-01`, `wazuh-manager`, `root`, `Administrator`, agent `000`).
-- **Two-person rule**: the approver can't also execute.
-- **Business hours only**: autonomous execution is limited to weekdays 08:00–18:00 UTC.
-- **Approval expiry**: unanswered proposals expire (default 60 minutes).
+- **Two-person rule**: the approver can't also execute. At the supervised level an approved action then waits, approved, until someone else presses Execute, instead of running on approval.
+- **Business hours only**: autonomous execution is limited to weekdays 08:00–18:00 in the organisation's timezone (**Settings → Organization**; UTC if unset).
+- **Approval expiry**: unanswered proposals expire (default 60 minutes). Approving restarts the clock, and an approved action nobody executes expires the same way.
+- **Restarts**: an action interrupted mid-execution is marked failed with the outcome unknown, for a person to check, and is not run again. Approved actions that were waiting to run (autonomous, or supervised and approved) are queued again.
 
 ## Action catalog
 
@@ -49,7 +50,7 @@ Also available:
 
 **Agent-side scripts.** `block_ip`, `firewall_drop`, `host_deny`, `disable_user` and `restart_wazuh` use stock Wazuh active-response scripts. `isolate_host`, `kill_process` and `quarantine_file` send `!host-isolation`, `!kill-process` and `!quarantine`, which don't ship with Wazuh: deploy those scripts on your agents before enabling these actions, or execution fails. IP blocks triggered through the API are permanent until rolled back, and rolling back a firewall block needs the undo script configured on the MCP server (`WAZUH_AR_FIREWALL_UNDO_COMMAND`).
 
-Arguments follow the Wazuh MCP Server v5.2.x schemas (for example `firewall_drop` takes `agent_id` + `src_ip`, `kill_process` takes an integer `process_id`, and `restart_wazuh` takes `target`). Required arguments are checked when an agent proposes the action, so it can correct itself, and again before execution.
+Arguments follow the Wazuh MCP Server v5.2.x / 5.3.x schemas (for example `firewall_drop` takes `agent_id` + `src_ip`, `kill_process` takes an integer `process_id`, and `restart_wazuh` takes `target`). Required arguments are checked when an agent proposes the action, so it can correct itself, and again before execution.
 
 `block_ip` needs an `agent_id`. A fleet-wide block has to be asked for explicitly with `"all_agents": true`; it's rated high risk, is never executed autonomously, and the MCP server only allows it with `WAZUH_ALLOW_FLEET_AR=true`.
 

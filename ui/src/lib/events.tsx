@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { API_BASE } from "@/api/client";
+import { api, ApiError, API_BASE } from "@/api/client";
 import type { SseEvent, SseType } from "@/api/types";
 
 const TYPES: SseType[] = [
@@ -60,16 +60,48 @@ export function EventsProvider({ token, children }: { token: string | null; chil
       }, 800);
     };
 
-    const connect = () => {
-      es = new EventSource(`${API_BASE}/events/stream?token=${encodeURIComponent(token)}`);
-      es.onopen = () => setConnected(true);
-      es.onerror = () => {
+    // The stream is opened with a short-lived, single-use ticket, never the session token, so every
+    // (re)connect fetches a fresh one first.
+    let attempt = 0;
+    let dropped = false;
+    const retryLater = () => {
+      if (closed) return;
+      retry = window.setTimeout(connect, Math.min(30_000, 2000 * 2 ** attempt));
+      attempt += 1;
+    };
+
+    const connect = async () => {
+      retry = null;
+      let ticket: string;
+      try {
+        ticket = (await api.post<{ ticket: string }>("/events/ticket")).ticket;
+      } catch (e) {
+        // 401: the session is gone. The API client has already logged the user out, so stop here.
+        if (e instanceof ApiError && e.status === 401) return;
+        dropped = true;
+        retryLater();
+        return;
+      }
+      if (closed) return;
+      const source = new EventSource(`${API_BASE}/events/stream?ticket=${encodeURIComponent(ticket)}`);
+      es = source;
+      source.onopen = () => {
+        attempt = 0;
+        setConnected(true);
+        if (dropped) {
+          // Events published while the stream was down are gone; refetch whatever is on screen.
+          dropped = false;
+          qc.invalidateQueries();
+        }
+      };
+      source.onerror = () => {
         setConnected(false);
-        es?.close();
-        if (!closed) retry = window.setTimeout(connect, 5000);
+        source.close();
+        dropped = true;
+        retryLater();
       };
       for (const type of TYPES) {
-        es.addEventListener(type, (msg) => {
+        source.addEventListener(type, (msg) => {
           let data: Record<string, unknown> = {};
           try {
             data = JSON.parse((msg as MessageEvent<string>).data) as Record<string, unknown>;
@@ -85,7 +117,7 @@ export function EventsProvider({ token, children }: { token: string | null; chil
         });
       }
     };
-    connect();
+    void connect();
     return () => {
       closed = true;
       es?.close();

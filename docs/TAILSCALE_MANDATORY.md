@@ -15,7 +15,7 @@ The platform doesn't enforce Tailscale. It connects to whatever `mcp_url` you co
 
 | Endpoint | Default bind | Guidance |
 |---|---|---|
-| Autopilot UI/API | `127.0.0.1:8480` | Put a TLS reverse proxy in front, or expose only on the tailnet (`AUTOPILOT_BIND=<tailscale-ip>`) |
+| Autopilot UI/API | `127.0.0.1:8480` | Put a TLS reverse proxy in front, or expose only on the tailnet (`AUTOPILOT_BIND=<tailscale-ip>`). Without a proxy in front, also set `FORWARDED_ALLOW_IPS=127.0.0.1` in `.env`, or clients can forge the IP the audit log records with `X-Forwarded-For` |
 | Wazuh MCP Server | `127.0.0.1:3000` | Tailnet only |
 
 ## Setup

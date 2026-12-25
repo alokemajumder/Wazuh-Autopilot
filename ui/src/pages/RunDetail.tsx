@@ -113,7 +113,7 @@ function RunHeader({ r }: { r: Run }) {
           </h1>
         </div>
         <div className="flex gap-2">
-          {(r.status === "running" || r.status === "queued") && (
+          {can("workflows:run") && (r.status === "running" || r.status === "queued") && (
             <button
               className="btn-danger"
               disabled={op.isPending}

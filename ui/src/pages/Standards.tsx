@@ -71,8 +71,8 @@ function StandardDrawer({ id, onClose }: { id: string | null; onClose: () => voi
                     c.covered_by.length ? (
                       <div className="flex flex-wrap gap-1">
                         {c.covered_by.map((x) => (
-                          <span key={x} className="chip">
-                            {x}
+                          <span key={`${x.type}:${x.id}`} className="chip" title={x.type}>
+                            {x.id}
                           </span>
                         ))}
                       </div>

@@ -455,6 +455,40 @@
   "label": "Vulnerability Summary"
  },
  {
+  "name": "get_vulnerability_priorities",
+  "description": "Rank the CVEs open in the environment by exploitation evidence: CVEs in the CISA Known Exploited Vulnerabilities catalog (priority 'act'), then CVEs whose FIRST EPSS score is at or above the threshold ('attend'), each with affected agents and packages. Covers every open CVE, not a sample. Needs the Wazuh Indexer and WAZUH_VULN_INTEL=true. Priority does not weigh asset exposure or business impact",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "agent_id": {
+     "type": "string",
+     "description": "Only rank CVEs open on this agent"
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 200,
+     "default": 20,
+     "description": "Maximum CVEs listed per priority band; counts cover all of them"
+    }
+   },
+   "required": [],
+   "additionalProperties": false
+  },
+  "label": "Vulnerability Priorities"
+ },
+ {
+  "name": "check_vulnerability_pipeline",
+  "description": "Check whether vulnerability findings can be trusted: is the scanner enabled and writing to the Indexer, is its CVE feed loaded, has it logged errors, and which active agents have no findings because they have no package inventory. Run it before reporting zero or few vulnerabilities; its verdict says whether 'no findings' means clean or not scanned",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": [],
+   "additionalProperties": false
+  },
+  "label": "Vulnerability Pipeline"
+ },
+ {
   "name": "analyze_security_threat",
   "description": "Analyze a security threat indicator by correlating it against recent Wazuh alert history",
   "inputSchema": {
@@ -481,6 +515,127 @@
    "additionalProperties": false
   },
   "label": "Threat Analysis"
+ },
+ {
+  "name": "get_entity_timeline",
+  "description": "Timeline of one IP address, agent or user across Wazuh alerts (4.x) or findings (5.x): every field that can hold the entity is searched. Returns first and last seen, activity over time, top rules, levels, ATT&CK tactics, the agents, IPs and users seen with it, and the newest events in time order with the role the entity had in each (source, destination, actor, target, agent). For an agent, also its Manager record. Requires WAZUH_INDEXER_HOST",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "entity_type": {
+     "type": "string",
+     "enum": [
+      "ip",
+      "agent",
+      "user"
+     ]
+    },
+    "value": {
+     "type": "string",
+     "description": "The IP address, agent id (e.g. 001) or user name"
+    },
+    "time_range": {
+     "type": "string",
+     "enum": [
+      "1h",
+      "6h",
+      "12h",
+      "24h",
+      "7d",
+      "30d"
+     ],
+     "default": "24h",
+     "description": "Window ending now. Ignored when start is given"
+    },
+    "start": {
+     "type": "string",
+     "description": "Window start, ISO 8601 or date math (e.g. 2026-12-18T09:00:00Z, now-3d)"
+    },
+    "end": {
+     "type": "string",
+     "description": "Window end (default now)"
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 500,
+     "default": 50,
+     "description": "Events to list (the newest); summaries cover all matches"
+    },
+    "case_insensitive": {
+     "type": "boolean",
+     "default": true,
+     "description": "Match user names regardless of case (Windows names are case-insensitive)"
+    }
+   },
+   "required": [
+    "entity_type",
+    "value"
+   ],
+   "additionalProperties": false
+  },
+  "label": "Entity Timeline"
+ },
+ {
+  "name": "get_attack_chains",
+  "description": "Rank agents, source IPs or users by how far their alerts reach along the MITRE ATT&CK tactics in a window. For each it returns the tactics in the order first seen, with alert counts, highest level and techniques, and a score: tactic weights plus points for each step further along the matrix. Use it to find hosts or accounts where activity progresses (e.g. Credential Access, then Lateral Movement, then Exfiltration). A ranking for review, not a verdict. Requires WAZUH_INDEXER_HOST",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "entity_type": {
+     "type": "string",
+     "enum": [
+      "agent",
+      "ip",
+      "user"
+     ],
+     "default": "agent"
+    },
+    "time_range": {
+     "type": "string",
+     "enum": [
+      "1h",
+      "6h",
+      "12h",
+      "24h",
+      "7d",
+      "30d"
+     ],
+     "default": "24h",
+     "description": "Window ending now. Ignored when start is given"
+    },
+    "start": {
+     "type": "string",
+     "description": "Window start, ISO 8601 or date math"
+    },
+    "end": {
+     "type": "string",
+     "description": "Window end (default now)"
+    },
+    "min_tactics": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 15,
+     "default": 2,
+     "description": "Leave out entities with fewer distinct tactics"
+    },
+    "min_level": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 16,
+     "description": "Only count alerts at or above this rule level"
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 100,
+     "default": 20
+    }
+   },
+   "required": [],
+   "additionalProperties": false
+  },
+  "label": "Attack Chains"
  },
  {
   "name": "check_ioc_reputation",
@@ -870,6 +1025,17 @@
    "additionalProperties": false
   },
   "label": "Connection Validation"
+ },
+ {
+  "name": "check_index_schema",
+  "description": "Check that the Wazuh Indexer maps the fields the alert, vulnerability, inventory, SCA and FIM tools filter and aggregate on. A field that is missing, mapped in only some indices, or mapped with conflicting types makes those tools return nothing or too little without an error. Requires WAZUH_INDEXER_HOST",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": [],
+   "additionalProperties": false
+  },
+  "label": "Index Schema"
  },
  {
   "name": "wazuh_block_ip",

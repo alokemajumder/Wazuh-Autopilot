@@ -9,7 +9,7 @@ import { relTime, titleCase } from "@/lib/format";
 import { useAuth } from "@/lib/auth";
 import { useToast } from "@/lib/toast";
 
-const CATS: ("all" | SkillCategory)[] = ["all", "detection", "investigation", "response", "intel", "vulnerability", "compliance", "reporting", "safety"];
+const CATS: ("all" | SkillCategory)[] = ["all", "detection", "investigation", "response", "intel", "vulnerability", "compliance", "reporting", "safety", "command"];
 
 export default function Skills() {
   const q = useSkills();

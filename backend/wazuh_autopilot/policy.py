@@ -9,12 +9,14 @@ Fail-secure: anything uncertain resolves to the more restrictive outcome.
 """
 
 import ipaddress
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy.orm import Session
 
-from .catalog import ACTIONS_BY_TYPE, DEFAULT_ACTION_RULES, action_risk, is_fleet_wide
+from .catalog import ACTIONS_BY_TYPE, DEFAULT_ACTION_RULES, action_risk, is_fleet_wide, mcp_arguments, norm_agent_id
 from .db import utcnow
 from .models import Action, Alert
 from .settings_store import get_section
@@ -62,15 +64,21 @@ IP_ACTIONS = {"block_ip", "firewall_drop", "host_deny"}
 HOST_ACTIONS = {"isolate_host", "kill_process", "disable_user", "quarantine_file", "active_response"}
 
 
-def _action_ip(target: str, params: dict) -> str:
-    p = params or {}
-    return str(p.get("ip_address") or p.get("src_ip") or target or "").strip()
+def _sent(action_type: str, target: str, params: dict) -> dict:
+    """The arguments the executor would send. Every check below reads these, so what is approved is what runs."""
+    try:
+        return mcp_arguments(action_type, target, params or {})
+    except ValueError:
+        return {}
+
+
+def _action_ip(action_type: str, target: str, params: dict) -> str:
+    args = _sent(action_type, target, params)
+    return str(args.get("ip_address") or args.get("src_ip") or "")
 
 
 def _action_agent(action_type: str, target: str, params: dict) -> str:
-    p = params or {}
-    agent = p.get("agent_id") or (target if action_type == "isolate_host" else "")
-    return str(agent or "").strip()
+    return str(_sent(action_type, target, params).get("agent_id") or "")
 
 
 def ip_check(value: str) -> tuple[str | None, str | None]:
@@ -95,21 +103,25 @@ def host_aliases(db: Session, agent_id: str) -> set[str]:
 
 def protected_hit(policy: dict, action_type: str, target: str, params: dict, aliases: set[str] | None = None) -> str | None:
     pt = policy.get("protected_targets") or {}
-    values = {str(target or "")} | {str(v) for k, v in (params or {}).items()
-                                    if k in {"ip_address", "src_ip", "agent_id", "username", "hostname", "host"}}
-    hosts = {h.lower() for h in pt.get("hosts") or []}
-    users = {u.lower() for u in pt.get("users") or []}
+    # Everything the action names: the stated target, the model's params, and the arguments that will be sent.
+    # Compared the way the MCP server reads them (stripped, agent ids padded), so " 10.0.0.1", "root " or agent
+    # "4" can't slip past an entry for 10.0.0.1, root or 004.
+    raw = [target] + [v for k, v in (params or {}).items()
+                      if k in {"ip_address", "src_ip", "agent_id", "username", "hostname", "host"}]
+    raw += [v for k, v in _sent(action_type, target, params).items() if k != "all_agents"]
+    values = sorted({str(v).strip() for v in raw if v is not None and str(v).strip()})
+    hosts = {str(h).strip().lower() for h in pt.get("hosts") or []}
+    users = {str(u).strip().lower() for u in pt.get("users") or []}
+    agent_ids = {norm_agent_id(a) for a in pt.get("agent_ids") or []}
     for v in values:
-        if not v:
-            continue
         if _in_network(v, pt.get("ips") or []):
             return f"target {v} is a protected IP"
         if v.lower() in hosts:
             return f"target {v} is a protected host"
         if v.lower() in users:
             return f"target {v} is a protected user"
-        if v in set(pt.get("agent_ids") or []):
-            return f"agent {v} is protected"
+        if norm_agent_id(v) in agent_ids:
+            return f"agent {norm_agent_id(v)} is protected"
     hit = sorted((aliases or set()) & hosts)
     if hit:
         return f"agent {_action_agent(action_type, target, params)} is protected host {hit[0]}"
@@ -121,8 +133,23 @@ def case_evidence(db: Session, case_id: str | None) -> dict | None:
     if not case_id:
         return None
     rows = db.query(Alert.src_ip, Alert.agent_id, Alert.dst_user).filter(Alert.case_id == case_id).all()
+    # Raw alerts per agent, as text: a PID or file path has no column of its own, but an alert that is about one
+    # carries it (full_log, syscheck.path, data.*).
+    text: dict[str, str] = {}
+    for agent_id, raw in (db.query(Alert.agent_id, Alert.raw).filter(Alert.case_id == case_id)
+                          .order_by(Alert.ts.desc()).limit(500).all()):
+        text[agent_id or ""] = text.get(agent_id or "", "") + "\n" + "\n".join(_values(raw or {}))
     return {"ips": {r[0] for r in rows if r[0]}, "agents": {r[1] for r in rows if r[1]},
-            "users": {r[2].lower() for r in rows if r[2]}}
+            "users": {r[2].lower() for r in rows if r[2]}, "text": text}
+
+
+def _values(node) -> list[str]:
+    """Every scalar in an alert, as text."""
+    if isinstance(node, dict):
+        return [v for child in node.values() for v in _values(child)]
+    if isinstance(node, list):
+        return [v for child in node for v in _values(child)]
+    return [] if node is None or isinstance(node, bool) else [str(node)]
 
 
 def grounding_gap(action_type: str, target: str, params: dict, evidence: dict | None) -> str | None:
@@ -130,20 +157,42 @@ def grounding_gap(action_type: str, target: str, params: dict, evidence: dict | 
     if evidence is None:
         return "no case alerts to ground the target in"
     p = params or {}
-    if action_type in IP_ACTIONS:
-        ip = _action_ip(target, p)
-        return None if ip in evidence["ips"] else f"{ip} is not a source IP in this case's Wazuh alerts"
     agent = _action_agent(action_type, target, p)
+    if action_type in IP_ACTIONS:
+        ip = _action_ip(action_type, target, p)
+        if ip not in evidence["ips"]:
+            return f"{ip} is not a source IP in this case's Wazuh alerts"
+        # The agent the block lands on has to be in the case too (a fleet-wide block always goes to a human).
+        if agent and agent not in evidence["agents"]:
+            return f"agent {agent} is not in this case's Wazuh alerts"
+        return None
     if agent and agent not in evidence["agents"]:
         return f"agent {agent} is not in this case's Wazuh alerts"
     if action_type == "disable_user":
-        user = str(p.get("username") or target or "").lower()
+        user = str(_sent(action_type, target, p).get("username") or "").lower()
         if user not in evidence["users"]:
             return f"user {user} is not in this case's Wazuh alerts"
+    sent = _sent(action_type, target, p)
+    seen = (evidence.get("text") or {}).get(agent, "")
+    if action_type == "kill_process":
+        pid = sent.get("process_id")
+        if pid is None or not re.search(rf"(?<!\d){re.escape(str(pid))}(?!\d)", seen):
+            return f"process {pid} does not appear in this case's Wazuh alerts for agent {agent}"
+    if action_type == "quarantine_file":
+        path = str(sent.get("file_path") or "")
+        # The whole path, not a prefix of a longer one: /etc must not pass because /etc/passwd was seen.
+        if not path or not re.search(re.escape(path) + r"(?![\w\-/\\]|\.\w)", seen):
+            return f"file {path} does not appear in this case's Wazuh alerts for agent {agent}"
     return None
 
 
-def _business_hours(now: datetime) -> bool:
+def _business_hours(now: datetime, tz_name: str | None = None) -> bool:
+    """Monday to Friday, 08:00-18:00 in the organisation's timezone (Settings → Organization; UTC if unset or
+    unknown)."""
+    try:
+        now = now.astimezone(ZoneInfo(tz_name)) if tz_name else now
+    except (ZoneInfoNotFoundError, ValueError):
+        pass
     return now.weekday() < 5 and 8 <= now.hour < 18
 
 
@@ -168,7 +217,7 @@ def decide(db: Session, action_type: str, target: str, params: dict, confidence:
         return Decision(False, reasons=[hit])
     ip_demote = None
     if action_type in IP_ACTIONS:
-        refuse, ip_demote = ip_check(_action_ip(target, params))
+        refuse, ip_demote = ip_check(_action_ip(action_type, target, params))
         if refuse:
             return Decision(False, reasons=[refuse])
 
@@ -200,7 +249,7 @@ def decide(db: Session, action_type: str, target: str, params: dict, confidence:
                                          Action.created_at >= since).count()
         if recent >= int(rule.get("max_per_hour", 10)):
             demote.append(f"hourly auto-execution budget ({rule.get('max_per_hour')}) exhausted")
-        if policy.get("business_hours_only") and not _business_hours(utcnow()):
+        if policy.get("business_hours_only") and not _business_hours(utcnow(), get_section(db, "org").get("timezone")):
             demote.append("outside business hours")
         if demote:
             mode = "supervised"
@@ -225,7 +274,7 @@ def execution_blocker(db: Session, action_type: str, target: str, params: dict) 
     if not rule.get("enabled", True):
         return f"action '{action_type}' is disabled by policy"
     if action_type in IP_ACTIONS:
-        refuse, _ = ip_check(_action_ip(target, params))
+        refuse, _ = ip_check(_action_ip(action_type, target, params))
         if refuse:
             return refuse
     return protected_hit(policy, action_type, target, params,

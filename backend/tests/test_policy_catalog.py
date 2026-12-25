@@ -44,7 +44,9 @@ def test_autonomous_requires_confidence(client):
 def test_autonomous_needs_the_target_in_the_case_alerts(client):
     # Model-supplied targets that the case's Wazuh alerts don't mention never run without a human.
     _set_level("autonomous")
-    case_id = grounded_case(src_ip="185.220.101.50", agent_id="002", agent_name="web-prod-02", user="deploy")
+    case_id = grounded_case(src_ip="185.220.101.50", agent_id="002", agent_name="web-prod-02", user="deploy",
+                            raw={"full_log": "process kworkerd pid=4242 opened /tmp/.x/kworkerd",
+                                 "syscheck": {"path": "/tmp/.x/kworkerd"}})
     with session_scope() as db:
         assert decide(db, "block_ip", "185.220.101.50", {}, 0.99, case_id=case_id).mode == "autonomous"
         other = decide(db, "block_ip", "198.51.100.77", {}, 0.99, case_id=case_id)
@@ -55,6 +57,16 @@ def test_autonomous_needs_the_target_in_the_case_alerts(client):
     assert no_case.mode == "supervised" and "no case alerts" in no_case.reason
     assert wrong_agent.mode == "supervised" and "agent 009" in wrong_agent.reason
     assert right_agent.mode == "autonomous"
+    # Regression: a PID or path the model made up ran autonomously as long as the agent was in the case.
+    with session_scope() as db:
+        other_pid = decide(db, "kill_process", "424", {"agent_id": "002", "process_id": 424}, 0.99, case_id=case_id)
+        seen_file = decide(db, "quarantine_file", "/tmp/.x/kworkerd", {"agent_id": "002"}, 0.99, case_id=case_id)
+        other_file = decide(db, "quarantine_file", "/etc/passwd", {"agent_id": "002"}, 0.99, case_id=case_id)
+        parent_dir = decide(db, "quarantine_file", "/tmp/.x", {"agent_id": "002"}, 0.99, case_id=case_id)
+    assert other_pid.mode == "supervised" and "process 424 does not appear" in other_pid.reason
+    assert seen_file.mode == "autonomous"
+    assert other_file.mode == "supervised" and "/etc/passwd does not appear" in other_file.reason
+    assert parent_dir.mode == "supervised" and "does not appear" in parent_dir.reason
 
 
 def test_ip_targets_must_be_one_public_address(client):
@@ -160,3 +172,54 @@ def test_nvidia_nim_provider_builds_openai_compatible_model():
     from wazuh_autopilot.swarm.providers import build_model
     m = build_model({"provider": "nvidia_nim", "api_key": "nvapi-test"})
     assert isinstance(m, OpenAIModel) and m.get_config()["model_id"].startswith("nvidia/nemotron")
+
+
+# -- the policy checks what the executor sends ------------------------------------------------------------------------
+def test_policy_checks_the_address_the_executor_sends(client):
+    # Regression: the policy read ip_address / src_ip in one order and the executor in another, so a grounded
+    # address in the "wrong" key got an ungrounded or internal one approved.
+    from wazuh_autopilot.catalog import effective_target, mcp_arguments
+    _set_level("autonomous")
+    case_id = grounded_case()
+    with session_scope() as db:
+        # block_ip sends ip_address-or-target; src_ip is not a block_ip argument at all
+        a = decide(db, "block_ip", "10.0.0.5", {"src_ip": "185.220.101.47", "agent_id": "001"}, 0.99, case_id=case_id)
+        b = decide(db, "block_ip", "0.0.0.0/0", {"src_ip": "185.220.101.47", "agent_id": "001"}, 0.99, case_id=case_id)
+        # firewall_drop sends src_ip first
+        c = decide(db, "firewall_drop", "185.220.101.47",
+                   {"ip_address": "185.220.101.47", "src_ip": "10.0.0.5", "agent_id": "001"}, 0.99, case_id=case_id)
+        ok = decide(db, "block_ip", "185.220.101.47", {"agent_id": "001"}, 0.99, case_id=case_id)
+        other_agent = decide(db, "block_ip", "185.220.101.47", {"agent_id": "077"}, 0.99, case_id=case_id)
+    assert a.mode == "supervised" and "10.0.0.5" in a.reason
+    assert not b.allowed
+    assert c.mode == "supervised" and "10.0.0.5" in c.reason
+    assert ok.mode == "autonomous"
+    assert other_agent.mode == "supervised" and "agent 077" in other_agent.reason
+    args = mcp_arguments("firewall_drop", "185.220.101.47", {"ip_address": "185.220.101.47", "src_ip": "10.0.0.5", "agent_id": "1"})
+    assert args == {"agent_id": "001", "src_ip": "10.0.0.5"}
+    assert effective_target("firewall_drop", "185.220.101.47", args) == "10.0.0.5"  # what the approver is shown
+
+
+def test_protected_targets_match_the_way_the_server_reads_them(client):
+    # Regression: the MCP server strips whitespace and pads agent ids, the protected list compared raw strings.
+    from wazuh_autopilot.policy import execution_blocker
+    _set_level("autonomous")
+    with session_scope() as db:
+        p = get_section(db, "policy")
+        saved = dict(p["protected_targets"])
+        p["protected_targets"] = {**saved, "agent_ids": ["004"], "ips": list(saved.get("ips") or []) + ["203.0.113.0/24"]}
+        set_section(db, "policy", p)
+    try:
+        with session_scope() as db:
+            for agent in ("4", "0004", " 004 "):
+                assert not decide(db, "block_ip", "185.220.101.47", {"agent_id": agent}, 0.99).allowed, agent
+                assert not decide(db, "isolate_host", agent, {}, 0.99).allowed, agent
+                assert execution_blocker(db, "isolate_host", agent, {}), agent
+            assert not decide(db, "block_ip", " 203.0.113.7", {"agent_id": "001"}, 0.99).allowed
+            assert not decide(db, "disable_user", "root ", {"agent_id": "001"}, 0.99).allowed
+            assert execution_blocker(db, "block_ip", "203.0.113.7 ", {"agent_id": "001"})
+    finally:
+        with session_scope() as db:
+            p = get_section(db, "policy")
+            p["protected_targets"] = saved
+            set_section(db, "policy", p)

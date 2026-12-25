@@ -7,6 +7,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Wazuh MCP Server 5.3.0.** Agents get its new read tools when the server has them: `get_entity_timeline` and `get_attack_chains` (correlation, investigation, threat hunter; the timeline also for threat intel), `get_vulnerability_priorities` and `check_vulnerability_pipeline` (vulnerability manager; the pipeline check also for the platform engineer), `check_index_schema` (platform engineer) and the opt-in `lookup_threat_intel` (threat intel). 5.2.x servers still work. The `wazuh-mcp-querying` skill covers the new tools and the completeness notice. `mock-wazuh` implements the five default ones (61 tools) and reports `5.3.0-mock`.
+- `GET /settings/ingest-key` and a **Reveal saved key** button under Settings → Ingestion. The webhook key was masked everywhere, so it could not be copied into the Wazuh integration.
+- Alerts, Incidents, Runs and Audit page through their results; they showed the newest 200 rows under a larger total.
+- The workflow Run dialog's input is used: `instructions`, `note`, `scope` and `lookback` reach the entry agent, `case_id` attaches the run to an incident and `alert_id` hands it that alert. Only `prompt` was read before.
+- `AUTOPILOT_METRICS_TOKEN` puts a bearer token on `/metrics`. DEPLOYMENT.md lists the environment variables it left out.
+- The poll cursor is saved, so a restart reads on from where polling stopped (up to 24 hours back) instead of from 15 minutes ago.
+
+### Security
+- **Session tokens in URLs.** Every endpoint accepted `?token=`, and the console opened the event stream with the session token in the URL, where proxies and browser history keep it. Credentials are now read from the `Authorization` header only. The stream takes a 60-second ticket from `POST /events/ticket` that opens the stream and nothing else. API clients that used `?token=` must send the header.
+- **Two-person rule at the supervised level.** A supervised action ran as soon as it was approved, so one person approved and set it off with the rule on. It now stays approved until someone else executes it.
+- **Grounding.** A `kill_process` PID or `quarantine_file` path has to appear in an alert from that agent in the case before it can run autonomously; only the agent was checked. A run working an incident proposes for that incident whatever case number the model cites, and `create_case` no longer moves alerts out of another incident, either of which let one incident's alerts ground an action in another.
+- The case title and the executed-action record are passed to agents inside untrusted-data markers, like alerts. Both carry text that comes from alerts or tool output.
+- Markdown from agents no longer loads images from other origins, and responses carry a Content-Security-Policy limited to the console's own origin. An injected finding could make an analyst's browser call out.
+- Failed sign-ins are throttled: 10 per account and address in 15 minutes, 50 per address, then `429`.
+- A Playground session can be read only by the user who started it.
+- **Connection tests could send a saved key to another server.** `POST /settings/test/wazuh` and `/settings/test/model` needed only `settings:read` and accepted a different URL in the request, so a read-only role (auditor) could have the saved Wazuh MCP key or model key sent to an address of their choosing. Testing unsaved values now needs `settings:write`, and a saved key is only ever sent to the saved endpoint: test another URL and you have to type the key.
+- **The policy could approve one address while the executor blocked another.** The policy read `ip_address` / `src_ip` in a different order from the executor, so params could name a grounded public address for the checks and an internal one for the call. The policy now evaluates the arguments the executor will send, and the action's target shown to the approver is taken from them.
+- **Protected targets could be bypassed with another spelling.** The MCP server strips whitespace and pads agent ids, but the protected list compared raw strings, so agent `4` or `0004`, `" 203.0.113.7"` and `"root "` got past entries for `004`, `203.0.113.0/24` and `root`. Values are now compared the way the server reads them, at proposal and again at execution.
+- Autonomous IP blocks also need the agent they land on to be in the case's alerts, not only the IP.
+- **Demo accounts in a production database.** The demo and production compose files share their volumes, so a database first started in demo mode kept five accounts with the published demo password. Outside demo mode, accounts that still have that password are deactivated at startup, and the docs now say to wipe the demo (`down -v`) first.
+- A per-agent model override's API key was written to the audit log in clear; it is masked.
+- The optional LiteLLM proxy container received the whole `.env` (database password, secret key, Wazuh MCP key). It now gets only provider credentials; add other variables your `litellm/config.yaml` reads under `litellm` in `docker-compose.yml`.
+- The peers trusted for `X-Forwarded-For` can be set with `FORWARDED_ALLOW_IPS` (still `*` by default). Set it when the port is reachable without a proxy, or the audit log's IPs can be forged.
+
+### Changed
+- **Approved actions expire.** Approving restarts the expiry clock, and an approved action nobody executes expires like an unanswered proposal; it could be run weeks later before. A reject no longer overwrites an action the executor has already started.
+- **Actions after a restart.** An action interrupted mid-execution stayed `executing` for good and blocked new proposals for its target. It is now failed with the outcome marked unknown, and approved actions that were waiting in the queue run.
+- **Business hours** for autonomous execution follow the organisation's timezone instead of UTC. New dependency: `tzdata`.
+- Ollama, vLLM and LiteLLM images in `docker-compose.yml` are pinned to releases instead of `latest` / `main-stable`. Dependabot also watches `mock-wazuh/Dockerfile`, CI runs with a read-only token, and `mock-wazuh` pins the same `mcp` range as the platform.
+- Disabled workflows can't be started from an incident or by replaying a run. The duplicate-proposal check compares the agent too, so the same IP can be blocked on a second host.
+- `PUT /settings` rejects values of the wrong type and `PUT /workflows/{id}` rejects an unknown trigger type or malformed cron (`422`).
+- Health reports the scheduler as down when its loop has stopped, and as disabled when it is; it always said healthy.
+
+### Removed
+- Three Settings controls the backend never read: **Toolsets exposed to agents** (limit toolsets on the MCP server with `WAZUH_TOOLSETS`, or edit an agent's tools), **Dedup window** (duplicates are dropped by Wazuh alert ID) and **Email recipients** (notifications go to Slack).
+
+### Fixed
+- Agent and metrics pages priced tokens at a fixed $3 / $15 per million; they use the prices in Settings → Models, like run cost.
+- A failed eval left its trace run `running`, and the Evals page showed "No results." instead of the error.
+- One alert with a non-numeric `rule.level` failed the whole ingest request.
+- A double click on Roll back queued two rollbacks.
+- Demo history gave the SSH brute-force and SQL-injection incidents no source IP, and its hosts and attacker addresses disagreed with the mock fleet.
+- Console: Execute and Roll back report "queued" instead of claiming the result; Reject is offered for approved actions; Cancel on a run needs `workflows:run`; the `command` skill category is listed; the unused `suppressed` alert status is gone; a failed `/auth/me` shows an error with Retry instead of a spinner; an agent's additional instructions are shown and can be cleared, and unsaved edits survive a refetch; Playground tool calls render and a failed run ends the wait; missed events are refetched after the stream reconnects.
+- The console went blank when opening a standard, or the **Prompt & tools** tab of an agent: both rendered an object the API returns as if it were a string.
+- **Unassigned** on an incident did nothing. The Playground now sees a run finish as it happens (it waited for a 4-second poll, and a failed run never ended). Actions without a verification no longer show "Unverified".
+- One exception ended the poll loop or the scheduler until restart: a cron of `*/0`, a non-numeric `poll_interval_s`, or a locked database. Both loops now log and carry on, and an invalid cron never matches.
+- `PATCH /cases/{id}` accepted any severity or status; an unknown severity then failed ingestion for every alert grouped into that case. Both are validated.
+- DEPLOYMENT.md had the data-folder precedence backwards: `--data-dir` wins over `AUTOPILOT_DATA_DIR`.
+- **Partial results from Wazuh MCP Server 5.3.0.** The server now ends a result that is missing parts with a `[Result completeness: PARTIAL]` notice after the JSON. Autopilot could not parse such a result: the poller read a partial alert page as no alerts, without an error, and action verification reported "not JSON". The poller now ingests the page, keeps its cursor so the window is read again, and shows the reason under Health. A partial `wazuh_check_*` result is inconclusive, whatever its field says.
+
 ## [3.3.2] - 2026-12-19
 
 ### Changed

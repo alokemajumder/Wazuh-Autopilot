@@ -3,27 +3,30 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Play, Search } from "lucide-react";
 import { useAlert, useAlerts, useTriageAlert } from "@/api/hooks";
 import type { Alert } from "@/api/types";
-import { Async, Card, DataTable, Drawer, JsonView, Kv, PageBody, PageHeader, Select, SeverityBadge, Spinner, StatusBadge, type Column } from "@/components/ui";
+import { Async, Card, DataTable, Drawer, JsonView, Kv, PageBody, PageHeader, PAGE_SIZE, Pager, Select, SeverityBadge, Spinner, StatusBadge, type Column } from "@/components/ui";
 import { fmtDateTime, relTime } from "@/lib/format";
 import { useAuth } from "@/lib/auth";
 import { useToast } from "@/lib/toast";
 import { errorMessage } from "@/api/client";
 
 const SEV = ["", "critical", "high", "medium", "low", "informational"];
-const STATUS = ["", "new", "triaged", "grouped", "suppressed"];
+// the statuses the backend sets: new on ingest, grouped when attached to a case, triaged by the swarm
+const STATUS = ["", "new", "triaged", "grouped"];
 
 export default function Alerts() {
   const [sp, setSp] = useSearchParams();
   const [q, setQ] = useState(sp.get("q") ?? "");
   const severity = sp.get("severity") ?? "";
   const status = sp.get("status") ?? "";
-  const list = useAlerts({ q: sp.get("q") ?? undefined, severity, status });
+  const offset = Math.max(0, Number(sp.get("offset")) || 0);
+  const list = useAlerts({ q: sp.get("q") ?? undefined, severity, status, limit: PAGE_SIZE, offset });
   const [openId, setOpenId] = useState<string | null>(null);
 
   const setParam = (k: string, v: string) => {
     const n = new URLSearchParams(sp);
     if (v) n.set(k, v);
     else n.delete(k);
+    if (k !== "offset") n.delete("offset");
     setSp(n, { replace: true });
   };
 
@@ -82,6 +85,7 @@ export default function Alerts() {
             <span className="ml-auto text-xs text-muted">{list.data ? `${list.data.total.toLocaleString()} alerts` : ""}</span>
           </div>
           <Async q={list}>{(d) => <DataTable rows={d.items} columns={cols} rowKey={(a) => a.id} onRowClick={(a) => setOpenId(a.id)} initialSort={{ key: "ts", dir: "desc" }} />}</Async>
+          {list.data && <Pager total={list.data.total} limit={PAGE_SIZE} offset={offset} onChange={(o) => setParam("offset", o ? String(o) : "")} />}
         </Card>
       </PageBody>
       <AlertDrawer id={openId} onClose={() => setOpenId(null)} />

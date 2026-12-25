@@ -16,7 +16,7 @@ from strands import ToolContext, tool
 
 from ..audit import audit
 from ..cases import add_case
-from ..catalog import ACTIONS_BY_TYPE, action_risk, mcp_arguments, missing_arguments
+from ..catalog import ACTIONS_BY_TYPE, action_risk, effective_target, mcp_arguments, missing_arguments
 from ..db import session_scope, utcnow
 from ..events import bus
 from ..models import Action, AgentDef, Alert, Case, DetectionProposal, Finding, Report, TimelineEvent
@@ -158,9 +158,15 @@ def build_platform_tools(ctx: RunContext) -> dict:
                                          confidence=max(0.0, min(1.0, float(confidence))), status="triage"))
                 db.add(TimelineEvent(case_id=case.id, kind="agent", actor=agent, text=f"Case opened: {title}"))
                 audit(db, "case.created", actor_name=agent, actor_type="agent", target=case_number(case.number))
-            ids = set(alert_ids or []) | set(ctx.alert_ids)
-            if ids:
-                db.query(Alert).filter(or_(Alert.id.in_(ids), Alert.wazuh_id.in_(ids))).update(
+            # The run's own alerts always join the case. Alerts the model names join only if they belong to no
+            # case yet: moving another incident's alerts here would let them ground actions in this one.
+            own, named = set(ctx.alert_ids), set(alert_ids or []) - set(ctx.alert_ids)
+            if own:
+                db.query(Alert).filter(or_(Alert.id.in_(own), Alert.wazuh_id.in_(own))).update(
+                    {Alert.case_id: case.id, Alert.status: "triaged"}, synchronize_session=False)
+            if named:
+                db.query(Alert).filter(or_(Alert.id.in_(named), Alert.wazuh_id.in_(named)),
+                                       or_(Alert.case_id.is_(None), Alert.case_id == case.id)).update(
                     {Alert.case_id: case.id, Alert.status: "triaged"}, synchronize_session=False)
             _touch_agent(case, agent)
             ctx.case_id = case.id
@@ -350,14 +356,21 @@ def build_platform_tools(ctx: RunContext) -> dict:
             return _dump({"error": f"unknown action type '{type}'", "valid": list(ACTIONS_BY_TYPE)})
         # Underscore keys are reserved for the platform; never accept them from a model.
         params = {k: v for k, v in (params or {}).items() if not str(k).startswith("_")}
-        missing = missing_arguments(type, mcp_arguments(type, target, params))
+        args = mcp_arguments(type, target, params)
+        missing = missing_arguments(type, args)
         if missing:
             return _dump({"status": "invalid", "error": f"{type} needs: {', '.join(missing)}",
                           "hint": "Put the Wazuh agent_id (and process_id / username / file_path) in params."})
+        # Record and show the approver what will be hit, not what the model called it.
+        target = effective_target(type, target, args)
         # Process-wide, not per run: the hourly autonomous budget and the duplicate check read then write, so
         # concurrent runs must not interleave here. The lock is released only after the session commits.
         with _PROPOSE_LOCK, session_scope() as db:
             case = _resolve_case(db, case_id, ctx)
+            # A run that works a case proposes for that case. Citing another one must not borrow its alerts to
+            # ground the target.
+            if ctx.case_id and (case is None or case.id != ctx.case_id):
+                case = db.get(Case, ctx.case_id) or case
             agent_row = db.get(AgentDef, agent)
             decision = decide(db, type, target, params or {}, float(confidence),
                               agent_row.autonomy_cap if agent_row else "recommend",
@@ -368,8 +381,11 @@ def build_platform_tools(ctx: RunContext) -> dict:
                 return _dump({"status": "refused", "reason": decision.reason})
             if ctx.dry_run:
                 return _dump({"dry_run": True, "decision": decision.mode, "reason": decision.reason})
-            dup = db.query(Action).filter(Action.type == type, Action.target == target,
-                                          Action.status.in_(["proposed", "approved", "executing"])).first()
+            # Same action on the same endpoint: the same IP on another agent is a different action.
+            pending = db.query(Action).filter(Action.type == type, Action.target == target,
+                                              Action.status.in_(["proposed", "approved", "executing"])).all()
+            dup = next((d for d in pending
+                        if mcp_arguments(d.type, d.target, d.params).get("agent_id") == args.get("agent_id")), None)
             if dup:
                 return _dump({"status": "duplicate", "action_id": dup.id, "existing_status": dup.status})
             policy = get_policy(db)

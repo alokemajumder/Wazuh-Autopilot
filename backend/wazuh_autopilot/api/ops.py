@@ -1,4 +1,5 @@
 import hmac
+from datetime import timedelta
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from pydantic import BaseModel
@@ -9,15 +10,17 @@ from ..audit import audit_user
 from ..catalog import ACTIONS
 from ..db import get_db, utcnow
 from ..events import bus
-from ..ingest import ingest
+from ..ingest import SEVERITY_ORDER, ingest
 from ..metrics import dashboard
-from ..models import Action, Alert, Case, Comment, Finding, Run, TimelineEvent, User
+from ..models import Action, Alert, Case, Comment, Finding, Run, TimelineEvent, User, Workflow
 from ..orchestrator import orchestrator
 from ..policy import get_policy
 from ..security import Principal, get_principal, require
 from ..serializers import (action_out, alert_out, case_out, comment_out, finding_out, run_summary, timeline_out)
 from ..settings_store import get_section
 from .common import client_ip, not_found, page
+
+CASE_STATUSES = ["open", "triage", "investigating", "contained", "resolved", "closed", "false_positive"]
 
 router = APIRouter()
 
@@ -41,7 +44,7 @@ def list_alerts(severity: str = "", status: str = "", q: str = "", agent: str = 
     if q:
         like = f"%{q}%"
         query = query.filter(or_(Alert.rule_description.ilike(like), Alert.src_ip.ilike(like),
-                                 Alert.agent_name.ilike(like), Alert.rule_id == q))
+                                 Alert.agent_name.ilike(like), Alert.dst_user.ilike(like), Alert.rule_id == q))
     return page(query, limit, offset, alert_out)
 
 
@@ -141,6 +144,11 @@ class CasePatch(BaseModel):
 def update_case(case_id: str, body: CasePatch, principal: Principal = Depends(require("cases:write")),
                 db: Session = Depends(get_db)):
     case = _get_case(db, case_id)
+    # Ingestion and the dashboards index into these lists, so an unknown value would break them for this case.
+    if body.severity and body.severity not in SEVERITY_ORDER:
+        raise HTTPException(422, f"severity must be one of: {', '.join(SEVERITY_ORDER)}")
+    if body.status and body.status not in CASE_STATUSES:
+        raise HTTPException(422, f"status must be one of: {', '.join(CASE_STATUSES)}")
     changes = []
     if body.status and body.status != case.status:
         changes.append(f"status {case.status} → {body.status}")
@@ -191,6 +199,9 @@ class RunIn(BaseModel):
 def run_on_case(case_id: str, body: RunIn, principal: Principal = Depends(require("workflows:run")),
                 db: Session = Depends(get_db)):
     case = _get_case(db, case_id)
+    wf = db.get(Workflow, body.workflow_id) or not_found("workflow")
+    if not wf.enabled:
+        raise HTTPException(409, "workflow is disabled")
     alerts = [a.raw for a in db.query(Alert).filter_by(case_id=case.id).order_by(Alert.ts.desc()).limit(3).all()]
     audit_user(db, principal, "workflow.run", body.workflow_id, {"case": f"INC-{case.number:04d}"})
     db.commit()
@@ -246,6 +257,8 @@ def approve_action(action_id: str, request: Request, body: ApproveIn = ApproveIn
         db.commit()
         raise HTTPException(409, "Action expired")
     a.status, a.approved_by_id, a.approved_by_name, a.approved_at = "approved", principal.id, principal.name, utcnow()
+    # Approval restarts the clock: an approved action that nobody executes expires like an unanswered proposal.
+    a.expires_at = utcnow() + timedelta(minutes=int(get_policy(db).get("approval_expiry_minutes", 60)))
     if a.case_id:
         db.add(TimelineEvent(case_id=a.case_id, kind="action", actor=principal.name, ref_id=a.id,
                              text=f"Approved {a.type} on {a.target}" + (f": {body.note}" if body.note else "")))
@@ -253,7 +266,9 @@ def approve_action(action_id: str, request: Request, body: ApproveIn = ApproveIn
                client_ip(request))
     db.commit()
     bus.publish("action.updated", action_out(a, num))
-    if a.autonomy == "supervised":
+    # Under the two-person rule the approver may not be the one who sets the action off, so a supervised action
+    # waits, approved, for someone else to execute it.
+    if a.autonomy == "supervised" and not get_policy(db).get("require_two_person"):
         orchestrator.submit_execution(a.id, principal.name)
     return action_out(a, num)
 
@@ -266,9 +281,15 @@ class RejectIn(BaseModel):
 def reject_action(action_id: str, body: RejectIn, request: Request,
                   principal: Principal = Depends(require("actions:approve")), db: Session = Depends(get_db)):
     a, num = _action(db, action_id)
-    if a.status not in {"proposed", "approved"}:
+    # Conditional update: if the executor claimed the action in the meantime, the reject must lose, not overwrite
+    # "executing" while the action runs anyway.
+    n = (db.query(Action).filter(Action.id == a.id, Action.status.in_(["proposed", "approved"]))
+         .update({Action.status: "rejected"}, synchronize_session=False))
+    db.refresh(a)
+    if n != 1:
+        db.rollback()
         raise HTTPException(409, f"Action is {a.status}")
-    a.status, a.rejected_reason = "rejected", body.reason
+    a.rejected_reason = body.reason
     a.approved_by_id, a.approved_by_name = principal.id, principal.name
     if a.case_id:
         db.add(TimelineEvent(case_id=a.case_id, kind="action", actor=principal.name, ref_id=a.id,
@@ -286,6 +307,8 @@ def execute_action(action_id: str, request: Request, principal: Principal = Depe
     a, num = _action(db, action_id)
     if a.status != "approved":
         raise HTTPException(409, f"Action must be approved first (currently {a.status})")
+    if a.expires_at and a.expires_at < utcnow():
+        raise HTTPException(409, "The approval has expired; propose the action again")
     if get_policy(db).get("require_two_person") and a.approved_by_id == principal.id:
         raise HTTPException(403, "Two-person rule: the approver cannot also execute this action")
     audit_user(db, principal, "action.execute_requested", f"{a.type}:{a.target}", {"action_id": a.id}, client_ip(request))
@@ -302,5 +325,6 @@ def rollback(action_id: str, request: Request, principal: Principal = Depends(re
         raise HTTPException(409, f"Only executed actions can be rolled back (currently {a.status})")
     audit_user(db, principal, "action.rollback_requested", f"{a.type}:{a.target}", {"action_id": a.id}, client_ip(request))
     db.commit()
-    orchestrator.submit_rollback(a.id, principal.name)
+    if not orchestrator.submit_rollback(a.id, principal.name):
+        raise HTTPException(409, "A rollback of this action is already running")
     return action_out(a, num)

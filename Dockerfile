@@ -24,4 +24,8 @@ EXPOSE 8080
 VOLUME ["/data"]
 HEALTHCHECK --interval=15s --timeout=5s --start-period=40s --retries=3 \
   CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=4).status == 200 else 1)"
-CMD ["uvicorn", "wazuh_autopilot.main:app", "--host", "0.0.0.0", "--port", "8080", "--proxy-headers", "--forwarded-allow-ips=*"]
+# X-Forwarded-For is trusted from these peers (uvicorn reads FORWARDED_ALLOW_IPS). "*" suits the default setup, where
+# the port is published on loopback and only a reverse proxy on the host reaches it through the Docker bridge. If
+# the port is reachable by clients directly, set it to the proxy's address so the audit log's IPs can't be forged.
+ENV FORWARDED_ALLOW_IPS="*"
+CMD ["uvicorn", "wazuh_autopilot.main:app", "--host", "0.0.0.0", "--port", "8080", "--proxy-headers"]

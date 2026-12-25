@@ -1,9 +1,9 @@
 # Wazuh Autopilot — REST API (v1)
 
 Base path `/api/v1`. JSON everywhere. Timestamps are ISO 8601 UTC strings. IDs are strings.
-Auth: `Authorization: Bearer <jwt>` from `POST /auth/login`. `401` → token missing/expired (UI redirects to `/login`), `403` → missing permission (`{"detail": "missing permission: actions:approve"}`).
+Auth: `Authorization: Bearer <jwt>` from `POST /auth/login`, in the header only: credentials in the URL (`?token=`) are not accepted. `401` → token missing/expired (UI redirects to `/login`), `403` → missing permission (`{"detail": "missing permission: actions:approve"}`).
 List endpoints return `{"items": [...], "total": n}` and accept `?limit=50&offset=0` plus the filters listed.
-Live updates: `GET /api/v1/events/stream?token=<jwt>` is Server-Sent Events. Each event is `event: <type>` + `data: <json>`; types: `run.started`, `run.step`, `run.finished`, `case.created`, `case.updated`, `action.created`, `action.updated`, `alert.ingested`, `agent.status`.
+Live updates: `GET /api/v1/events/stream` is Server-Sent Events. Send the `Authorization` header, or, from a browser `EventSource` (which can't set headers), get a ticket with `POST /api/v1/events/ticket` → `{ticket, expires_in: 60}` and open `/events/stream?ticket=<ticket>`. A ticket opens the stream and nothing else, and has to be fetched again for each connection. Each event is `event: <type>` + `data: <json>`; types: `run.started`, `run.step`, `run.finished`, `case.created`, `case.updated`, `action.created`, `action.updated`, `alert.ingested`, `agent.status`.
 
 ## Roles & permissions (RBAC)
 
@@ -21,7 +21,7 @@ The UI hides nav items / buttons the user lacks permissions for (`me.permissions
 
 ## Auth & users
 
-- `POST /auth/login` `{email, password}` → `{access_token, token_type:"bearer", expires_in, user: User}`
+- `POST /auth/login` `{email, password}` → `{access_token, token_type:"bearer", expires_in, user: User}`. After 10 failed attempts for one account from one address in 15 minutes (50 from one address for any account) it returns `429` with `Retry-After`
 - `GET /auth/me` → `User`
 - `POST /auth/change-password` `{current_password, new_password}` → `{ok:true}`
 - `GET /users` → list of `User` with users:manage; with only cases:read, a name directory of active users (for assignee pickers)
@@ -29,7 +29,7 @@ The UI hides nav items / buttons the user lacks permissions for (`me.permissions
 - `PATCH /users/{id}` `{name?, role?, active?, password?}` → `User`
 - `DELETE /users/{id}` → `{ok:true}`
 - `GET /roles` → `[{id, label, description, permissions:[...]}]`
-- `GET /api-tokens` / `POST /api-tokens {name, role, expires_days}` → `{id, name, role, prefix, created_at, expires_at, token?}` (token only on create) / `DELETE /api-tokens/{id}`
+- `GET /api-tokens` → `{items: ApiToken[], total}` / `POST /api-tokens {name, role, expires_days}` → `ApiToken` with `token` (returned only on create) / `DELETE /api-tokens/{id}`; `ApiToken = {id, name, role, prefix, created_at, expires_at, last_used_at}`
 
 `User = {id, email, name, role, role_label, permissions:[...], active, last_login_at, created_at, avatar_initials}`
 
@@ -64,12 +64,12 @@ Demo mode ships a pre-created admin: `admin@autopilot.local` / `Autopilot!2026` 
 
 ## Alerts
 
-- `GET /alerts?severity=&status=&q=&agent=` → `Alert[]`
+- `GET /alerts?severity=&status=&q=&agent=` → `Alert[]` (`q` matches rule description, source IP, agent name, user, or an exact rule ID)
 - `GET /alerts/{id}` → `Alert` with `raw` (full Wazuh JSON)
 - `POST /alerts/{id}/triage` (workflows:run) → `Run` (starts Alert → Containment for a high or critical alert, Alert triage otherwise)
-- `POST /ingest/wazuh` (alerts:ingest, or `X-Autopilot-Ingest-Key` header) — raw Wazuh alert JSON (or list) → `{accepted: n, case_ids: []}`
+- `POST /ingest/wazuh` (alerts:ingest, or `X-Autopilot-Ingest-Key` header) — raw Wazuh alert JSON, a list of alerts, or `{alerts: [...]}` → `{accepted: n, case_ids: []}`. Only the first 1000 alerts of a request are processed; the rest are dropped without an error, so send larger sets in batches
 
-`Alert = {id, wazuh_id, ts, rule_id, rule_level, rule_description, rule_groups:[], severity: "informational|low|medium|high|critical", agent_id, agent_name, src_ip, src_country, dst_user, mitre:[{technique_id,name,tactic}], status: "new|triaged|grouped|suppressed", case_id}`
+`Alert = {id, wazuh_id, ts, rule_id, rule_level, rule_description, rule_groups:[], severity: "informational|low|medium|high|critical", agent_id, agent_name, src_ip, src_country, dst_user, mitre:[{technique_id,name,tactic}], status: "new|triaged|grouped", case_id}`
 
 ## Cases (incidents)
 
@@ -89,7 +89,7 @@ Demo mode ships a pre-created admin: `admin@autopilot.local` / `Autopilot!2026` 
 
 - `GET /actions?status=&case_id=` → `Action[]`
 - `GET /actions/{id}` → `Action`
-- `POST /actions/{id}/approve` `{note?}` (actions:approve) → `Action`
+- `POST /actions/{id}/approve` `{note?}` (actions:approve) → `Action`. A supervised action is queued to run on approval, unless the two-person rule is on: then it stays `approved` until a different user calls `/execute` (the approver gets `403`)
 - `POST /actions/{id}/reject` `{reason}` (actions:approve) → `Action`
 - `POST /actions/{id}/execute` (actions:execute) → `Action` (runs MCP tool + verification)
 - `POST /actions/{id}/rollback` (actions:execute) → `Action`
@@ -101,7 +101,7 @@ Demo mode ships a pre-created admin: `admin@autopilot.local` / `Autopilot!2026` 
 
 - `GET /agents` → `Agent[]`
 - `GET /agents/{id}` → `AgentDetail`
-- `PATCH /agents/{id}` (agents:write) `{enabled?, model_override?: {provider, model_id}|null, autonomy_cap?, skills?:[skill_id], tools?:[tool_name], temperature?, max_tokens?, system_prompt_extra?}` → `AgentDetail`
+- `PATCH /agents/{id}` (agents:write) `{enabled?, model_override?: {provider, model_id}|null, clear_model_override?: bool, autonomy_cap?, skills?:[skill_id], tools?:[tool_name], temperature?, max_tokens?, system_prompt_extra?}` → `AgentDetail` (`model_override: null` or `clear_model_override: true` returns the agent to the global model)
 - `GET /agents/{id}/prompt` (runs:debug) → `{system_prompt, skills_injected:[...], tools:[{name, description, source:"mcp|platform"}]}`
 - `GET /agents/{id}/health` → `AgentHealth`
 
@@ -116,7 +116,7 @@ Demo mode ships a pre-created admin: `admin@autopilot.local` / `Autopilot!2026` 
 - `PUT /skills/{id}` (skills:write) `{description?, body_md?}` → Skill
 - `POST /skills` (skills:write) `{id, name, description, category, body_md, standards:[]}` → Skill
 
-`Skill = {id:"alert-triage", name, description, category:"detection|investigation|response|intel|vulnerability|compliance|reporting|safety", standards:[{id,name}], tools:[str], used_by:["triage"], builtin: bool, updated_at}`
+`Skill = {id:"alert-triage", name, description, category:"detection|investigation|response|intel|vulnerability|compliance|reporting|safety|command", standards:[{id,name}], tools:[str], used_by:["triage"], builtin: bool, updated_at}`
 
 ## Standards (industry frameworks)
 
@@ -129,10 +129,10 @@ Frameworks: NIST CSF 2.0, NIST SP 800-61r3 (IR), NIST SP 800-53r5, MITRE ATT&CK 
 
 - `GET /workflows` → `Workflow[]`
 - `GET /workflows/{id}` → `Workflow`
-- `PUT /workflows/{id}` (workflows:write) `{name?, description?, enabled?, trigger?, steps?, mode?, entry_agent?}` → Workflow
-- `POST /workflows/{id}/run` (workflows:run) `{input: {...}, dry_run?: bool}` → `Run`
+- `PUT /workflows/{id}` (workflows:write) `{name?, description?, enabled?, trigger?, steps?, mode?, entry_agent?}` → Workflow (`422` for an unknown trigger type, a cron that isn't five fields, or an unknown `severity_min`)
+- `POST /workflows/{id}/run` (workflows:run) `{input: {...}, dry_run?: bool}` → `Run`. Recognised `input` keys: `instructions`, `note`, `scope`, `lookback` (given to the entry agent as operator input), `case_id` (`INC-0042` or the id; attaches the run to that incident) and `alert_id` (hands the entry agent that alert). `409` if the workflow is disabled; the same applies to `POST /cases/{id}/run` and `POST /runs/{id}/replay`
 
-`Workflow = {id:"incident-response", name, description, mode:"swarm|graph", enabled, trigger:{type:"alert|schedule|manual", severity_min?, cron?, rule_groups?}, entry_agent, steps:[{id, agent_id, label, next:[step_id], condition?}], last_run_at, runs_7d, success_rate}`
+`Workflow = {id:"incident-response", name, description, mode:"swarm|graph", enabled, trigger:{type:"alert|schedule|manual|action_executed", severity_min?, cron?, rule_groups?}, entry_agent, steps:[{id, agent_id, label, next:[step_id], condition?}], last_run_at, runs_7d, success_rate}`
 For `graph` mode `steps` define the DAG. For `swarm` mode `steps` lists participating agents (the entry agent hands off autonomously); `next` shows allowed handoffs.
 
 ## Runs (observability & debug)
@@ -179,7 +179,8 @@ Semantics: `observe` = agents analyze only, proposals are refused. `recommend` =
 ## Settings (configurator)
 
 - `GET /settings` (settings:read) → `Settings` (secrets masked as `"••••last4"`)
-- `PUT /settings` (settings:write) partial `Settings` → `Settings`
+- `PUT /settings` (settings:write) partial `Settings` → `Settings` (`422` when a value has the wrong type, e.g. a string for `poll_interval_s`)
+- `GET /settings/ingest-key` (settings:write) → `{ingest_key}`: the webhook key in full; each read is audited
 - `POST /settings/test/wazuh` → `{ok, latency_ms, tools_total, tools_read, tools_write, write_scope: bool, version, error?}`
 - `POST /settings/test/model` `{provider?, model_id?}` → `{ok, latency_ms, provider, model_id, sample, error?}`
 - `POST /settings/test/notifications` → `{ok, error?}`
@@ -203,5 +204,5 @@ ModelSettings = {provider:"bedrock|anthropic|openai|nvidia_nim|vllm|litellm|olla
 - `GET /health` (no auth) → `{status:"ok", version}`
 - `GET /system/health` → `{components:[{id:"api|database|wazuh_mcp|model|scheduler|ingestion", name, status:"healthy|degraded|down|unknown", latency_ms, detail, checked_at}], swarm:{agents_total, agents_healthy, runs_running, queue_depth}}`
 - `GET /metrics/timeseries?metric=runs|tokens|latency|errors|cost|tool_calls&range=24h|7d&agent_id=` → `{metric, points:[{ts, value}], by_agent:[{agent_id, points:[...]}]}`
-- `GET /metrics` (no `/api/v1` prefix) → Prometheus text
+- `GET /metrics` (no `/api/v1` prefix) → Prometheus text. Open by default; with `AUTOPILOT_METRICS_TOKEN` set it needs `Authorization: Bearer <that token>`
 

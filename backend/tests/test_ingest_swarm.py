@@ -1,4 +1,5 @@
 import copy
+import time
 
 from conftest import wait_for
 
@@ -82,7 +83,18 @@ def test_approval_flow_and_two_person_rule(client, admin, make_user):
         set_section(db, "policy", p)
     r = client.post(f"/api/v1/actions/{action['id']}/approve", headers=responder, json={"note": "ok"})
     assert r.status_code == 200 and r.json()["status"] == "approved"
-    # supervised actions execute automatically after approval; without an MCP server this fails and is recorded
+    # Regression: a supervised action ran as soon as it was approved, so under the two-person rule one person
+    # both approved and set it off. It now waits for someone else.
+    time.sleep(0.5)
+    assert client.get(f"/api/v1/actions/{action['id']}", headers=admin).json()["status"] == "approved"
+    r = client.post(f"/api/v1/actions/{action['id']}/execute", headers=responder)
+    assert r.status_code == 403 and "Two-person" in r.json()["detail"]
+    assert client.post(f"/api/v1/actions/{action['id']}/execute", headers=admin).status_code == 200
+    with session_scope() as db:
+        p = get_section(db, "policy")
+        p["require_two_person"] = False
+        set_section(db, "policy", p)
+    # without an MCP server the execution fails and is recorded
     done = wait_for(lambda: (a := client.get(f"/api/v1/actions/{action['id']}", headers=admin).json())["status"]
                     in {"failed", "executed", "verified"} and a)
     assert done["status"] == "failed" and done["result"].get("error")

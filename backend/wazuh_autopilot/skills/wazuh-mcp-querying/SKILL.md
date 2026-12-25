@@ -10,7 +10,7 @@ metadata:
 ---
 # Wazuh MCP Querying
 
-Every agent reads Wazuh only through the Wazuh MCP Server (alokemajumder/Wazuh-MCP-Server v5.2.x).
+Every agent reads Wazuh only through the Wazuh MCP Server (alokemajumder/Wazuh-MCP-Server v5.2.x or 5.3.x).
 You hold a subset of its tools — the ones in your tool list. This skill is reference knowledge:
 use the tools **you hold**; for anything else, hand off to the agent that owns it.
 
@@ -28,6 +28,12 @@ use the tools **you hold**; for anything else, hand off to the agent that owns i
 | What runs / listens on a host | `get_agent_processes`, `get_agent_ports` | Syscollector inventory (periodic, not live) |
 | Agent config (FIM paths, log sources) | `get_agent_configuration` | Confirms what is actually monitored |
 | Vulnerabilities | `get_wazuh_vulnerabilities`, `get_wazuh_critical_vulnerabilities`, `get_wazuh_vulnerability_summary` | `severity` enum, `limit` max 500 |
+| Which CVEs are being exploited? | `get_vulnerability_priorities` | 5.3+. Every open CVE ranked by CISA KEV and EPSS; errors unless the server has `WAZUH_VULN_INTEL=true` |
+| Does "no vulnerabilities" mean clean? | `check_vulnerability_pipeline` | 5.3+. Scanner, feed, index and per-agent inventory coverage, with a verdict |
+| Everything about one IP, agent or user | `get_entity_timeline` | 5.3+. `entity_type`, `value`, `time_range` or `start`/`end`; summaries cover all matches, `events` lists the newest `limit` |
+| Who is progressing through ATT&CK? | `get_attack_chains` | 5.3+. Ranks agents, IPs or users by tactic progression; a ranking for review, not a verdict |
+| Are the Indexer fields mapped? | `check_index_schema` | 5.3+. Owned by platform-engineer; explains searches that return nothing without an error |
+| External reputation of a public indicator | `lookup_threat_intel` | 5.3+, only if the operator enabled it. Sends the indicator to VirusTotal and others: public indicators only |
 | Hardening state | `get_sca_policy_checks` | Per agent and SCA policy |
 | Compliance posture | `run_compliance_check`, ISO 27001 tools | `framework` enum |
 | Platform health | `get_wazuh_statistics`, `get_wazuh_cluster_health`, `get_wazuh_remoted_stats`, `get_wazuh_log_collector_stats`, manager log tools | Owned by platform-engineer |
@@ -60,8 +66,13 @@ Results arrive as one text block: `"<Label>:\n<json>"`, e.g. `Wazuh Alerts:\n{"d
 
 - A `_warning` field such as "Results may be truncated (N items returned, limit was N)" means you hit
   the limit — narrow the window or add filters before concluding "nothing else happened".
-- A `[Truncated: the result exceeded … characters]` suffix means the response was cut; request
-  `compact`, fewer items, or a narrower filter.
+- A `[Truncated]` suffix (5.2.x: `[Truncated: the result exceeded … characters]`) means the response was
+  cut; request `compact`, fewer items, or a narrower filter.
+- A result that ends with `[Result completeness: PARTIAL]` (5.3+) is missing parts: failed Indexer shards,
+  a section that could not be read, or a cut response. The lines under it say which. Report what is
+  missing and treat it as unknown, never as zero, clean, compliant or not isolated.
+- `null` in a check result (`isolation_confirmed`, `likely_disabled`) means the server could not tell.
+  It is not `false`.
 - `total_affected_items` is the real match count; `affected_items` may be a page.
 
 ## Token-budget discipline

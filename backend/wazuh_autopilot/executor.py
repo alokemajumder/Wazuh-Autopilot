@@ -1,6 +1,5 @@
 """Executes approved response actions through the Wazuh MCP server and verifies them."""
 
-import json
 import logging
 
 from sqlalchemy.orm import Session
@@ -13,7 +12,7 @@ from .models import Action, Case, TimelineEvent
 from .policy import execution_blocker
 from .serializers import action_out
 from .settings_store import get_section
-from .swarm.mcp import result_text, wazuh
+from .swarm.mcp import parse_result, result_text, wazuh
 
 log = logging.getLogger(__name__)
 
@@ -41,33 +40,23 @@ VERIFY_BASIS = "inferred from Wazuh active-response history / inventory, not liv
 CONFIRM = {"confirm": True}
 
 
-def _result_json(text: str):
-    """Tool results are a label line followed by JSON ("Agent Isolation Check:\n{...}")."""
-    candidates = [text]
-    if "\n" in text:
-        candidates.append(text.split("\n", 1)[1])
-    start = text.find("{")
-    if start >= 0:
-        candidates.append(text[start:])
-    for c in candidates:
-        try:
-            return json.loads(c)
-        except ValueError:
-            continue
-    return None
-
-
 def _parse_verification(action_type: str, text: str) -> tuple[bool | None, str]:
-    """Read the structured field of a wazuh_check_* result. None = inconclusive; no free-text guessing."""
-    data = _result_json(text)
+    """Read the structured field of a wazuh_check_* result. None = inconclusive; no free-text guessing.
+
+    A result the server marks as partial (5.3+) is inconclusive whatever the field says: the check tools infer
+    state from what they find, so missing data would read as "not blocked" or "not running".
+    """
+    data, partial = parse_result(text)
     if isinstance(data, dict) and isinstance(data.get("data"), dict):
         data = data["data"]
     if not isinstance(data, dict):
         return None, "verification result was not JSON"
     for key, success_when in VERIFY_FIELDS.get(action_type, []):
         if isinstance(data.get(key), bool):
+            if partial:
+                return None, f"{key}={data[key]}, but the check was incomplete: {partial}"
             return data[key] is success_when, f"{key}={data[key]}"
-    return None, "verification result inconclusive"
+    return None, f"verification result incomplete: {partial}" if partial else "verification result inconclusive"
 
 
 def _claim(action_id: str) -> bool:
@@ -82,29 +71,31 @@ def execute_action(action_id: str, actor: str) -> None:
     """Runs synchronously (call from a worker thread)."""
     if not _claim(action_id):
         return
-    with session_scope() as db:
-        action = db.get(Action, action_id)
-        spec = ACTIONS_BY_TYPE[action.type]
-        args = mcp_arguments(action.type, action.target, action.params)
-        action.executed_by = actor
-        action.executed_at = utcnow()
-        db.flush()
-        _publish(db, action)
-        blocker = execution_blocker(db, action.type, action.target, action.params or {})
-        if blocker:
-            action.status = "failed"
-            action.result = {"error": f"blocked by policy at execution time: {blocker}", "arguments": args}
-            _finish(db, action, actor, f"{spec['label']} not executed: {blocker}")
-            return
-        missing = missing_arguments(action.type, args)
-        if missing:
-            action.status = "failed"
-            action.result = {"error": f"missing required arguments: {', '.join(missing)}", "arguments": args}
-            _finish(db, action, actor, f"{spec['label']} failed: missing {', '.join(missing)}")
-            return
-        settings = get_section(db, "wazuh")
-
+    # From here the action is "executing" and nothing else can move it, so every path below has to end it.
+    spec, args = None, {}
     try:
+        with session_scope() as db:
+            action = db.get(Action, action_id)
+            spec = ACTIONS_BY_TYPE[action.type]
+            args = mcp_arguments(action.type, action.target, action.params)
+            action.executed_by = actor
+            action.executed_at = utcnow()
+            db.flush()
+            _publish(db, action)
+            blocker = execution_blocker(db, action.type, action.target, action.params or {})
+            if blocker:
+                action.status = "failed"
+                action.result = {"error": f"blocked by policy at execution time: {blocker}", "arguments": args}
+                _finish(db, action, actor, f"{spec['label']} not executed: {blocker}")
+                return
+            missing = missing_arguments(action.type, args)
+            if missing:
+                action.status = "failed"
+                action.result = {"error": f"missing required arguments: {', '.join(missing)}", "arguments": args}
+                _finish(db, action, actor, f"{spec['label']} failed: missing {', '.join(missing)}")
+                return
+            settings = get_section(db, "wazuh")
+
         raw = wazuh.execute(settings, spec["mcp_tool"], {**args, **CONFIRM})
         text = result_text(raw)
         ok = raw.get("status") != "error"
@@ -136,8 +127,9 @@ def execute_action(action_id: str, actor: str) -> None:
         with session_scope() as db:
             action = db.get(Action, action_id)
             action.status = "failed"
-            action.result = {"tool": spec["mcp_tool"], "arguments": args, "error": f"{type(e).__name__}: {e}"}
-            _finish(db, action, actor, f"{spec['label']} on {action.target} failed: {e}")
+            action.result = {"tool": spec["mcp_tool"] if spec else None, "arguments": args,
+                             "error": f"{type(e).__name__}: {e}"}
+            _finish(db, action, actor, f"{spec['label'] if spec else action.type} on {action.target} failed: {e}")
 
 
 def rollback_action(action_id: str, actor: str) -> None:

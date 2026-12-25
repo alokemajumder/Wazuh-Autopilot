@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { Ban, Check, CheckCircle2, CircleHelp, CircleX, Play, RotateCcw, Timer, Zap } from "lucide-react";
+import { Ban, Check, CheckCircle2, CircleHelp, CircleX, Play, RotateCcw, Timer, Users, Zap } from "lucide-react";
 import type { Action } from "@/api/types";
-import { useActionOp } from "@/api/hooks";
-import { errorMessage } from "@/api/client";
+import { useActionOp, usePolicy } from "@/api/hooks";
+import { ApiError, errorMessage } from "@/api/client";
 import { useAuth } from "@/lib/auth";
 import { useToast } from "@/lib/toast";
 import { fmtPct, relTime } from "@/lib/format";
@@ -13,11 +13,17 @@ import { Badge, ConfirmDialog, JsonView, riskTone, StatusBadge } from "./ui";
 type Op = "approve" | "reject" | "execute" | "rollback";
 
 export function ActionCard({ a, compact }: { a: Action; compact?: boolean }) {
-  const { can } = useAuth();
+  const { can, user } = useAuth();
   const op = useActionOp();
   const toast = useToast();
   const [pending, setPending] = useState<Op | null>(null);
   const [showDetail, setShowDetail] = useState(false);
+  // set when the API refuses an execute under the two-person rule, for roles that can't read the policy
+  const [refused, setRefused] = useState(false);
+  const mine = a.status === "approved" && !!user && a.approved_by?.id === user.id;
+  const policy = usePolicy(mine && can("policy:read"));
+  // the approver can't execute their own approval: the action waits for someone else
+  const needsSecond = mine && (refused || !!policy.data?.require_two_person);
 
   const run = (kind: Op, text: string) => {
     const body = kind === "reject" ? { reason: text } : kind === "approve" ? { note: text || undefined } : undefined;
@@ -25,11 +31,17 @@ export function ActionCard({ a, compact }: { a: Action; compact?: boolean }) {
       { id: a.id, op: kind, body },
       {
         onSuccess: (res) => {
-          toast.success(`Action ${kind === "execute" ? "executed" : kind === "rollback" ? "rolled back" : kind + "d"}`, `${res.label} → ${res.target} is now ${res.status.replace("_", " ")}`);
+          // execute and rollback only queue the work; the card follows the action.updated events from there
+          if (kind === "execute") toast.info("Execution queued", `${res.label} → ${res.target}. The status updates when it finishes.`);
+          else if (kind === "rollback") toast.info("Rollback queued", `${res.label} → ${res.target}. The status updates when it finishes.`);
+          else toast.success(`Action ${kind}d`, `${res.label} → ${res.target} is now ${res.status.replace("_", " ")}`);
           setPending(null);
         },
         onError: (e) => {
-          toast.error(`Couldn't ${kind} action`, errorMessage(e));
+          if (kind === "execute" && e instanceof ApiError && e.status === 403 && /two-person/i.test(e.message)) {
+            setRefused(true);
+            toast.error("A second person has to execute this", "Two-person rule: you approved this action, so someone else with execute rights must run it.");
+          } else toast.error(`Couldn't ${kind === "rollback" ? "roll back" : kind} action`, errorMessage(e));
           setPending(null);
         },
       },
@@ -37,9 +49,12 @@ export function ActionCard({ a, compact }: { a: Action; compact?: boolean }) {
   };
 
   const canApprove = a.status === "proposed" && can("actions:approve");
-  const canExecute = a.status === "approved" && can("actions:execute");
+  // an approval can still be withdrawn until the executor picks the action up
+  const canReject = (a.status === "proposed" || a.status === "approved") && can("actions:approve");
+  const canExecute = a.status === "approved" && can("actions:execute") && !needsSecond;
   const canRollback = ["executed", "verified"].includes(a.status) && can("actions:execute");
-  const v = a.verification;
+  // the API sends {} until a verification exists
+  const v = a.verification && Object.keys(a.verification).length ? a.verification : null;
 
   return (
     <div className={cn("rounded-xl border border-line bg-card2/40 p-4", a.status === "proposed" && "border-accent/30")}>
@@ -57,7 +72,7 @@ export function ActionCard({ a, compact }: { a: Action; compact?: boolean }) {
             )}
           </div>
           <div className="mt-1 text-xs text-muted">
-            {!compact && (
+            {!compact && a.case_id && (
               <>
                 <Link to={`/cases/${a.case_id}`} className="text-accent hover:underline">
                   {a.case_number}
@@ -74,15 +89,15 @@ export function ActionCard({ a, compact }: { a: Action; compact?: boolean }) {
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
+          {canReject && (
+            <button className="btn-secondary btn-sm" onClick={() => setPending("reject")}>
+              <Ban className="h-3.5 w-3.5" /> Reject
+            </button>
+          )}
           {canApprove && (
-            <>
-              <button className="btn-secondary btn-sm" onClick={() => setPending("reject")}>
-                <Ban className="h-3.5 w-3.5" /> Reject
-              </button>
-              <button className="btn-success btn-sm" onClick={() => setPending("approve")}>
-                <Check className="h-3.5 w-3.5" /> Approve
-              </button>
-            </>
+            <button className="btn-success btn-sm" onClick={() => setPending("approve")}>
+              <Check className="h-3.5 w-3.5" /> Approve
+            </button>
           )}
           {canExecute && (
             <button className="btn-primary btn-sm" onClick={() => setPending("execute")}>
@@ -101,13 +116,19 @@ export function ActionCard({ a, compact }: { a: Action; compact?: boolean }) {
         <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted">
           {a.approved_by && (
             <span>
-              Approved by {a.approved_by.name} {relTime(a.approved_at)}
+              {a.status === "rejected" ? "Rejected" : "Approved"} by {a.approved_by.name}
+              {a.status !== "rejected" && ` ${relTime(a.approved_at)}`}
+            </span>
+          )}
+          {needsSecond && (
+            <span className="inline-flex items-center gap-1 text-warn">
+              <Users className="h-3.5 w-3.5" /> Awaiting a second person to execute (two-person rule)
             </span>
           )}
           {a.executed_at && (
             <span>
               Executed {relTime(a.executed_at)}
-              {a.executed_by ? ` by ${typeof a.executed_by === "string" ? a.executed_by : a.executed_by.name}` : ""}
+              {a.executed_by ? ` by ${a.executed_by}` : ""}
             </span>
           )}
           {v && (
@@ -146,7 +167,8 @@ export function ActionCard({ a, compact }: { a: Action; compact?: boolean }) {
         requireReason={undefined}
         body={
           <>
-            Tier 1 approval for <span className="font-mono text-fg">{a.target}</span>. Depending on the autonomy policy the platform may execute it right away.
+            Tier 1 approval for <span className="font-mono text-fg">{a.target}</span>. A supervised action is executed by the platform right away, unless the two-person rule is on:
+            then it stays approved until someone else executes it.
           </>
         }
       />

@@ -104,7 +104,7 @@ export interface Alert {
   src_country: string | null;
   dst_user: string | null;
   mitre: Mitre[];
-  status: "new" | "triaged" | "grouped" | "suppressed";
+  status: "new" | "triaged" | "grouped";
   case_id: string | null;
   raw?: Record<string, unknown>;
 }
@@ -197,8 +197,8 @@ export type ActionStatus =
 
 export interface Action {
   id: string;
-  case_id: string;
-  case_number: string;
+  case_id: string | null;
+  case_number: string | null;
   type: string;
   label: string;
   target: string;
@@ -212,7 +212,8 @@ export interface Action {
   auto_approved: boolean;
   approved_by: PersonRef | null;
   approved_at: string | null;
-  executed_by: PersonRef | string | null;
+  /** Name of the user (or "autopilot") that ran it; null until it has been executed. */
+  executed_by: string | null;
   executed_at: string | null;
   result: Record<string, unknown>;
   verification: { verified: boolean | null; note: string } | null;
@@ -273,6 +274,7 @@ export interface Agent {
 }
 
 export interface AgentDetail extends Agent {
+  system_prompt_extra?: string | null;
   responsibilities: string[];
   tools: { name: string; source: "mcp" | "platform"; access: "read" | "verify" | "platform" }[];
   recent_runs: RunSummary[];
@@ -292,7 +294,7 @@ export interface AgentPatch {
 
 export interface AgentPrompt {
   system_prompt: string;
-  skills_injected: string[];
+  skills_injected: { id: string; description: string }[];
   tools: { name: string; description: string; source: "mcp" | "platform" }[];
 }
 
@@ -305,7 +307,8 @@ export type SkillCategory =
   | "vulnerability"
   | "compliance"
   | "reporting"
-  | "safety";
+  | "safety"
+  | "command";
 
 export interface Skill {
   id: string;
@@ -334,7 +337,7 @@ export interface Standard {
 }
 
 export interface StandardDetail extends Standard {
-  controls: { id: string; title: string; covered_by: string[]; evidence_count: number }[];
+  controls: { id: string; title: string; covered_by: { type: "agent" | "skill"; id: string }[]; evidence_count: number }[];
 }
 
 // ---- Workflows ----
@@ -352,12 +355,13 @@ export interface Workflow {
   description: string;
   mode: "swarm" | "graph";
   enabled: boolean;
-  trigger: { type: "alert" | "schedule" | "manual"; severity_min?: Severity; cron?: string; rule_groups?: string[] };
+  trigger: { type: "alert" | "schedule" | "manual" | "action_executed"; severity_min?: Severity; cron?: string; rule_groups?: string[] };
   entry_agent: string;
   steps: WorkflowStep[];
   last_run_at: string | null;
   runs_7d: number;
-  success_rate: number;
+  /** null until a run has finished in the last 7 days */
+  success_rate: number | null;
 }
 
 // ---- Runs ----
@@ -369,7 +373,7 @@ export interface RunSummary {
   workflow_name: string;
   mode: "swarm" | "graph" | "single";
   status: RunStatus;
-  trigger: "alert" | "schedule" | "manual" | "playground";
+  trigger: "alert" | "schedule" | "manual" | "playground" | "action" | "eval";
   case_id: string | null;
   case_number: string | null;
   started_at: string;
@@ -381,6 +385,7 @@ export interface RunSummary {
   cost_usd: number;
   tool_calls: number;
   errors: number;
+  error?: string | null;
 }
 
 export interface Span {
@@ -410,7 +415,8 @@ export interface Run extends RunSummary {
 // ---- Playground ----
 export interface PlaygroundMessage {
   role: "user" | "assistant" | "tool";
-  content: string;
+  /** text, or the input object of a tool call */
+  content: string | Record<string, unknown>;
   tool_name?: string;
   ts: string;
 }
@@ -461,6 +467,8 @@ export interface EvalRun {
     reason: string;
     output_preview: string;
   }[];
+  /** why the run failed, when it did */
+  error?: string | null;
 }
 
 // ---- Governance ----
@@ -547,8 +555,9 @@ export interface WazuhTestResult {
   tools_total: number;
   tools_read: number;
   tools_write: number;
-  write_scope: boolean;
-  version: string;
+  /** null when the scope can't be read (no API key, or a token without scopes) */
+  write_scope: boolean | null;
+  version: string | null;
   error?: string;
 }
 

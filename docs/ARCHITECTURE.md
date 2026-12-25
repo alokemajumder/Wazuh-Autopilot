@@ -8,7 +8,7 @@ Wazuh Autopilot is one Python service (FastAPI + [Strands Agents](https://strand
      │               │  ingestion ──► incidents ──► orchestrator ──► Strands Swarm / Graph          │
      ▼               │  (poll/webhook)   (grouping)     (worker pool)    13 agents, 37 skills        │
  Wazuh MCP Server ◄──┼── agents' MCP client (read + wazuh_check_* only)          │ propose_action     │
-  (56 tools)    ◄──┐ │                                                         ▼                    │
+  (61 tools)    ◄──┐ │                                                         ▼                    │
                    └─┼── executor ◄── approved ◄── autonomy policy ◄── action proposals             │
                      │      │ verify · rollback          ▲ humans (approvals queue, RBAC)            │
                      │      ▼                            │                                          │
@@ -46,7 +46,7 @@ Wazuh Autopilot is one Python service (FastAPI + [Strands Agents](https://strand
 - **Alert content is untrusted.** Alerts are passed between markers, and every agent carries the `prompt-injection-defense` skill (OWASP LLM01/LLM06).
 - **Fail-secure policy.** Unknown or disabled actions and protected targets are refused. Critical-risk actions never run autonomously.
 - **RBAC everywhere.** Five roles, scoped API tokens, full audit log.
-- **Secrets** are stored server-side and masked in the API. The container runs as non-root, and the port binds to `127.0.0.1` by default. Tokens passed as `?token=` (SSE) are redacted from access logs.
+- **Secrets** are stored server-side and masked in the API. The container runs as non-root, and the port binds to `127.0.0.1` by default. Credentials are accepted in the `Authorization` header only; the browser's event stream uses a 60-second, single-purpose ticket in its URL, which is redacted from access logs. Responses carry a Content-Security-Policy that keeps the console from loading or sending anything off-origin.
 
 ## Data model
 

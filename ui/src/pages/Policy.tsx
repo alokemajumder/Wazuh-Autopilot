@@ -115,7 +115,7 @@ export default function Policy() {
               <ShieldAlert className="h-4 w-4 text-accent" />
               <h3 className="text-[15px]">Protected targets</h3>
             </div>
-            <p className="text-sm text-muted">Never auto-executed against, whatever the autonomy level. Actions on these always need a human.</p>
+            <p className="text-sm text-muted">Off limits to response actions, whatever the autonomy level. A proposal against one of these is refused outright, and an action is checked again before it executes, so approving it doesn't get around the list.</p>
             <Field label="IP addresses / CIDRs">
               <TagInput value={p.protected_targets.ips} disabled={!editable} onChange={(v) => setP({ ...p, protected_targets: { ...p.protected_targets, ips: v } })} placeholder="10.0.0.1, 10.10.0.0/16" />
             </Field>

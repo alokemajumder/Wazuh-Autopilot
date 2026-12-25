@@ -72,6 +72,8 @@ def _principal_from_token(token: str, db: Session) -> Principal:
         payload = jwt.decode(token, get_config().secret_key, algorithms=["HS256"])
     except jwt.PyJWTError:
         raise HTTPException(401, "Invalid or expired session")
+    if payload.get("use"):  # a single-purpose token (event-stream ticket) is not a session
+        raise HTTPException(401, "Invalid or expired session")
     user = db.get(User, payload.get("sub"))
     if not user or not user.active:
         raise HTTPException(401, "User not found or disabled")
@@ -79,11 +81,45 @@ def _principal_from_token(token: str, db: Session) -> Principal:
 
 
 def get_principal(request: Request, db: Session = Depends(get_db)) -> Principal:
+    """Credentials come in the Authorization header only: a URL ends up in access logs and browser history."""
     auth = request.headers.get("authorization", "")
-    token = auth[7:] if auth.lower().startswith("bearer ") else request.query_params.get("token", "")
+    token = auth[7:] if auth.lower().startswith("bearer ") else ""
     if not token:
         raise HTTPException(401, "Authentication required")
     return _principal_from_token(token, db)
+
+
+STREAM_TICKET_TTL_S = 60
+
+
+def create_stream_ticket(principal: Principal) -> str:
+    """A short-lived token that only opens the event stream. EventSource can't send headers, so the stream takes
+    this in its URL instead of the session token."""
+    payload = {"sub": principal.id, "name": principal.name, "email": principal.email, "role": principal.role,
+               "kind": principal.kind, "use": "events", "exp": utcnow() + timedelta(seconds=STREAM_TICKET_TTL_S)}
+    return jwt.encode(payload, get_config().secret_key, algorithm="HS256")
+
+
+def stream_principal(request: Request, db: Session = Depends(get_db)) -> Principal:
+    """The event stream: ?ticket= from POST /events/ticket, or an Authorization header (API clients)."""
+    ticket = request.query_params.get("ticket", "")
+    if not ticket:
+        return get_principal(request, db)
+    try:
+        payload = jwt.decode(ticket, get_config().secret_key, algorithms=["HS256"])
+    except jwt.PyJWTError:
+        raise HTTPException(401, "Invalid or expired stream ticket")
+    if payload.get("use") != "events":
+        raise HTTPException(401, "Invalid or expired stream ticket")
+    if payload.get("kind") == "user":
+        user = db.get(User, payload.get("sub"))
+        if not user or not user.active:
+            raise HTTPException(401, "User not found or disabled")
+        return Principal(user.id, user.name, user.email, user.role, "user")
+    row = db.get(ApiToken, payload.get("sub"))
+    if not row or (row.expires_at and row.expires_at < utcnow()):
+        raise HTTPException(401, "Invalid or expired API token")
+    return Principal(row.id, row.name, "", row.role, "token")
 
 
 def require(permission: str):

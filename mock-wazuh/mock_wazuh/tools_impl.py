@@ -27,7 +27,7 @@ WRITE_TOOLS = {
     "wazuh_enable_user", "wazuh_restore_file", "wazuh_firewall_allow", "wazuh_host_allow",
 }
 REVERSAL_TOOLS = {"wazuh_unisolate_host", "wazuh_enable_user", "wazuh_restore_file", "wazuh_firewall_allow", "wazuh_host_allow"}
-OPEN_WORLD_TOOLS = {"search_external_context"}
+OPEN_WORLD_TOOLS = {"search_external_context", "lookup_threat_intel"}
 
 
 # ---------------------------------------------------------------------------
@@ -428,6 +428,94 @@ def get_wazuh_vulnerability_summary(env, args):
             "most_vulnerable_agents": [{"agent": k, "count": c} for k, c in by_agent.most_common(10)]}
 
 
+# Stand-in for the server's vulnerability intelligence (CISA KEV + FIRST EPSS), which it downloads when
+# WAZUH_VULN_INTEL=true. The mock has no feeds: KEV comes from the simulated catalogue and EPSS is derived
+# from the CVE id, so the numbers are stable but not real.
+EPSS_THRESHOLD = 0.1
+
+
+def _epss(cve):
+    h = int(hashlib.sha256(cve.encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
+    score = round(0.5 + h * 0.49, 5) if cve in KEV_CVES else round(h * h * 0.4, 5)
+    return {"score": score, "percentile": round(min(0.999, 0.55 + score * 0.45), 5)}
+
+
+def _exploit_assessment(cve):
+    epss = _epss(cve)
+    if cve in KEV_CVES:
+        return {"kev": {"vulnerability_name": cve, "known_ransomware_campaign_use": "Unknown"}, "epss": epss,
+                "priority": "act", "priority_reason": "listed in CISA KEV (known exploited)"}
+    if epss["score"] >= EPSS_THRESHOLD:
+        return {"kev": None, "epss": epss, "priority": "attend",
+                "priority_reason": f"EPSS {epss['score']} is at or above {EPSS_THRESHOLD}"}
+    return {"kev": None, "epss": epss, "priority": "track", "priority_reason": f"not in KEV; EPSS {epss['score']} is below {EPSS_THRESHOLD}"}
+
+
+def get_vulnerability_priorities(env, args):
+    aid = _agent(args)
+    limit = _limit(args, 20, 200)
+    items = _vuln_items(env, aid)
+    groups = {}
+    for v in items:
+        g = groups.setdefault(v["vulnerability"]["id"], {"cve": v["vulnerability"]["id"], "findings": 0, "agents": set(), "packages": set(),
+                                                         "severity": v["vulnerability"]["severity"], "max_score": 0.0})
+        g["findings"] += 1
+        g["agents"].add(v["agent"]["name"])
+        g["packages"].add(v["package"]["name"])
+        g["max_score"] = max(g["max_score"], v["vulnerability"]["score"]["base"])
+    counts = {"act": 0, "attend": 0, "track": 0, "unknown": 0}
+    bands = {"act": [], "attend": []}
+    for g in groups.values():
+        row = {**g, "affected_agents": len(g["agents"]), "agents": sorted(g["agents"]), "packages": sorted(g["packages"]),
+               **_exploit_assessment(g["cve"])}
+        counts[row["priority"]] += 1
+        if row["priority"] in bands:
+            bands[row["priority"]].append(row)
+    bands["act"].sort(key=lambda r: (-r["affected_agents"], -r["epss"]["score"], r["cve"]))
+    bands["attend"].sort(key=lambda r: (-r["epss"]["score"], -r["affected_agents"], r["cve"]))
+    feed = {"source": "mock", "available": True, "stale": False}
+    data = {"scope": f"agent {aid}" if aid else "all agents", "total_findings": len(items), "distinct_cves": len(groups),
+            "cves_truncated": False, "priority_counts": counts, "act": bands["act"][:limit], "attend": bands["attend"][:limit],
+            "feeds": {"kev": {**feed, "entries": len(KEV_CVES)}, "epss": dict(feed), "epss_threshold": EPSS_THRESHOLD},
+            "note": "Priority comes from exploitation evidence only (CISA KEV, FIRST EPSS), not from asset exposure or business "
+                    "impact. 'unknown' means a feed was unavailable or the CVE has no EPSS score; it is not low risk."}
+    for band in ("act", "attend"):
+        if len(bands[band]) > limit:
+            data[f"{band}_not_listed"] = len(bands[band]) - limit
+    return {"data": data}
+
+
+def check_vulnerability_pipeline(env, args):
+    active = [AGENTS_BY_ID[aid] for aid in _active_agents(env)]
+    total = sum(len(v) for v in env.vulns.values())
+    without = [a for a in active if not env.vulns.get(a["id"])]
+    no_inventory = []  # every simulated agent reports a package inventory
+    newest = max((v["_detected_ts"] for vs in env.vulns.values() for v in vs), default=None)
+    checks = [
+        {"check": "module", "status": "ok", "detail": "Vulnerability detection is enabled on the master node.",
+         "configuration": {"enabled": "yes", "index-status": "yes", "feed-update-interval": "60m"}},
+        {"check": "indexing", "status": "ok", "detail": "Findings are written to the Indexer (index-status: yes)."},
+        {"check": "logs", "status": "ok", "detail": "No errors or warnings from the vulnerability scanner in the last 24 hours."},
+        {"check": "index", "status": "ok" if total else "warning",
+         "detail": f"{total:,} open findings on {len(active) - len(without)} agent(s)" + (f"; the newest was detected {iso(newest)}." if newest else ".")},
+        {"check": "coverage", "status": "warning" if no_inventory else "ok",
+         "detail": (f"{len(no_inventory)} of {len(active)} active agent(s) cannot be scanned: they have no package inventory. "
+                    "Their zero findings mean not scanned, not clean.") if no_inventory
+         else f"All {len(active)} active agent(s) have a package inventory."},
+    ]
+    verdict = "degraded" if any(c["status"] != "ok" for c in checks) else "healthy"
+    agents = [{"id": a["id"], "name": a["name"], "version": f"Wazuh {WAZUH_VERSION}", "os": a["os"][1],
+               "reason": "no package inventory: syscollector is disabled or has not reported, so the scanner has nothing to evaluate"
+               if a in no_inventory else "has a package inventory but no findings: nothing vulnerable was found, or the OS is not one Wazuh evaluates"}
+              for a in without]
+    return {"data": {"verdict": verdict, "wazuh_major_version": 4, "total_findings": total,
+                     "interpretation": "The checks passed: zero findings on a scanned agent mean nothing vulnerable was found." if verdict == "healthy"
+                     else "Do not read zero or few findings as 'not vulnerable': the checks marked fail, warning or unknown mean some hosts may not be scanned or indexed.",
+                     "checks": checks,
+                     "coverage": {"active_agents": len(active), "agents_with_findings": len(active) - len(without),
+                                  "agents_without_findings": len(without), "agents_without_inventory": len(no_inventory), "agents": agents}}}
+
+
 # ---------------------------------------------------------------------------
 # analysis / intel
 # ---------------------------------------------------------------------------
@@ -486,6 +574,198 @@ def analyze_security_threat(env, args):
             "recommendations": (["Block at perimeter (firewall-drop) on exposed agents", "Hunt for successful authentications from this indicator",
                                  "Review affected hosts for persistence"] if level in ("critical", "high") else ["Monitor"]),
             "blocked": rep["blocked"]}
+
+
+# ATT&CK Enterprise v19 tactics in matrix order, with the server's default weights. Wazuh rules still tag
+# "Defense Evasion", which sits at Stealth's stage.
+TACTICS = [("TA0043", "Reconnaissance", 1), ("TA0042", "Resource Development", 1), ("TA0001", "Initial Access", 3),
+           ("TA0002", "Execution", 3), ("TA0003", "Persistence", 3), ("TA0004", "Privilege Escalation", 4), ("TA0005", "Stealth", 3),
+           ("TA0112", "Defense Impairment", 4), ("TA0006", "Credential Access", 4), ("TA0007", "Discovery", 2),
+           ("TA0008", "Lateral Movement", 5), ("TA0009", "Collection", 3), ("TA0011", "Command and Control", 5),
+           ("TA0010", "Exfiltration", 6), ("TA0040", "Impact", 6)]
+_TACTIC_BY_NAME = {name.casefold(): (i + 1, tid, name, float(w)) for i, (tid, name, w) in enumerate(TACTICS)}
+_TACTIC_BY_NAME["defense evasion"] = _TACTIC_BY_NAME["stealth"]
+PROGRESSION_WEIGHT = 2.0
+_INTERVALS = [(3600, "5m", 300), (21600, "10m", 600), (86400, "30m", 1800), (604800, "6h", 21600), (float("inf"), "1d", 86400)]
+
+
+def _window(args):
+    """(start_ts, end_ts, {"start", "end"}): `start` wins over `time_range`, as on the server."""
+    tr = args.get("time_range") or "24h"
+    if tr not in ("1h", "6h", "12h", "24h", "7d", "30d"):
+        raise ToolError(f"time_range: invalid value '{tr}'")
+    start_s, end_s = args.get("start") or f"now-{tr}", args.get("end") or "now"
+    try:
+        return parse_time(start_s), parse_time(end_s), {"start": start_s, "end": end_s}
+    except ValueError as e:
+        raise ToolError(str(e))
+
+
+def _alert_ips(a):
+    d = a.get("data") or {}
+    win = (d.get("win") or {}).get("eventdata") or {}
+    return {"source": [d.get("srcip"), win.get("ipAddress")], "destination": [d.get("dstip")], "agent": [a["agent"].get("ip")]}
+
+
+def _alert_users(a):
+    d = a.get("data") or {}
+    win = (d.get("win") or {}).get("eventdata") or {}
+    return {"actor": [d.get("srcuser"), win.get("subjectUserName")], "target": [d.get("dstuser"), win.get("targetUserName")]}
+
+
+def _flat(roles):
+    return sorted({v for vals in roles.values() for v in vals if v and v != "-"})
+
+
+def get_entity_timeline(env, args):
+    etype = str(args.get("entity_type") or "").strip().lower()
+    value = str(args.get("value") or "").strip()
+    if etype not in ("ip", "agent", "user"):
+        raise ToolError(f"entity_type: invalid value '{etype}'. Use ip, agent or user")
+    if etype == "ip":
+        value = _ip(value, "value")
+    elif etype == "agent":
+        if not value.isdigit() or len(value) > 5:
+            raise ToolError("value: an agent id is up to 5 digits")
+        value = value.zfill(3)
+    start, end, window = _window(args)
+    limit = _limit(args, 50, 500)
+    fold = (lambda x: x.casefold()) if etype == "user" and _bool(args, "case_insensitive", True) else (lambda x: x)
+    matches = []
+    for a in env.snapshot():
+        if a["_ts"] < start or a["_ts"] > end:
+            continue
+        if etype == "agent":
+            roles = ["agent"] if a["agent"]["id"] == value else []
+        else:
+            fields = _alert_ips(a) if etype == "ip" else _alert_users(a)
+            roles = [role for role, vals in fields.items() if any(v and fold(str(v)) == fold(value) for v in vals)]
+        if roles:
+            matches.append((a, roles))
+    span = end - start
+    label, width = next((lab, w) for cap, lab, w in _INTERVALS if span <= cap)
+    buckets, rules, levels, tactics = collections.Counter(), {}, collections.Counter(), collections.Counter()
+    related = {"agents": collections.Counter(), "ips": collections.Counter(), "users": collections.Counter()}
+    for a, _ in matches:
+        r = a["rule"]
+        buckets[int(a["_ts"] // width) * width] += 1
+        rules.setdefault(r["id"], {"rule_id": r["id"], "count": 0, "description": r["description"], "level": r["level"]})["count"] += 1
+        levels[str(r["level"])] += 1
+        tactics.update((r.get("mitre") or {}).get("tactic") or [])
+        if not (etype == "agent" and a["agent"]["id"] == value):
+            related["agents"][a["agent"]["name"]] += 1
+        ips = set(_flat({k: v for k, v in _alert_ips(a).items() if k != "agent"}))
+        related["ips"].update(ips - {value} if etype == "ip" else ips)
+        users = set(_flat(_alert_users(a)))
+        related["users"].update({u for u in users if fold(u) != fold(value)} if etype == "user" else users)
+    events = []
+    for a, roles in matches[-limit:]:
+        r = a["rule"]
+        ev = {"time": a["timestamp"], "matched_as": roles, "rule": {"id": r["id"], "level": r["level"], "description": r["description"]},
+              "agent": {"id": a["agent"]["id"], "name": a["agent"]["name"]}}
+        if r.get("mitre"):
+            ev["mitre"] = {"tactics": r["mitre"].get("tactic") or [], "techniques": r["mitre"].get("id") or []}
+        ev["ips"] = _flat({k: v for k, v in _alert_ips(a).items() if k != "agent"})
+        ev["users"] = _flat(_alert_users(a))
+        if a.get("full_log"):
+            ev["log"] = str(a["full_log"])[:500]
+        if a.get("location"):
+            ev["location"] = a["location"]
+        events.append(ev)
+    data = {"entity": {"type": etype, "value": value},
+            "matched_fields": {"ip": ["data.srcip", "data.dstip", "data.win.eventdata.ipAddress", "agent.ip"], "agent": ["agent.id"],
+                               "user": ["data.srcuser", "data.dstuser", "data.win.eventdata.subjectUserName",
+                                        "data.win.eventdata.targetUserName"]}[etype],
+            "total_events": len(matches),
+            "first_seen": matches[0][0]["timestamp"] if matches else None, "last_seen": matches[-1][0]["timestamp"] if matches else None,
+            "activity": {"interval": label, "buckets": [{"start": iso(ts), "events": n} for ts, n in sorted(buckets.items())]},
+            "top_rules": sorted(rules.values(), key=lambda x: -x["count"])[:10], "levels": dict(levels.most_common()),
+            "tactics": dict(tactics.most_common()),
+            "related": {k: [{"value": v, "events": n} for v, n in c.most_common(10)] for k, c in related.items()},
+            "events_shown": len(events), "events": events}
+    if len(matches) > len(events):
+        data["note"] = (f"The {len(events)} newest of {len(matches)} events are listed. Counts, activity, rules, tactics and related "
+                        "entities cover all of them.")
+    if etype == "agent":
+        data["agent"] = _agent_doc(env, AGENTS_BY_ID[value]) if value in AGENTS_BY_ID else "not registered with the Manager"
+    data["window"] = window
+    data["wazuh_major_version"] = 4
+    return {"data": data}
+
+
+def get_attack_chains(env, args):
+    etype = str(args.get("entity_type") or "agent").strip().lower()
+    if etype not in ("agent", "ip", "user"):
+        raise ToolError(f"entity_type: invalid value '{etype}'. Use agent, ip or user")
+    start, end, window = _window(args)
+
+    def bounded(key, lo, hi, default):
+        v = args.get(key, default)
+        if v is None:
+            return None
+        try:
+            v = int(v)
+        except (TypeError, ValueError):
+            raise ToolError(f"{key}: must be an integer")
+        if not lo <= v <= hi:
+            raise ToolError(f"{key}: must be between {lo} and {hi}")
+        return v
+
+    min_tactics, min_level, limit = bounded("min_tactics", 1, 15, 2), bounded("min_level", 0, 16, None), _limit(args, 20, 100)
+    entities, with_tactics = {}, 0
+    for a in env.snapshot():
+        r = a["rule"]
+        tagged = (r.get("mitre") or {}).get("tactic") or []
+        if a["_ts"] < start or a["_ts"] > end or not tagged or (min_level is not None and r["level"] < min_level):
+            continue
+        with_tactics += 1
+        if etype == "agent":
+            keys = [a["agent"]["id"]]
+        elif etype == "ip":
+            keys = [v for v in _alert_ips(a)["source"] if v]
+        else:
+            keys = _flat(_alert_users(a))
+        for key in set(keys):
+            e = entities.setdefault(key, {"tactics": {}, "alerts": 0, "agents": set(), "first": a["timestamp"], "last": a["timestamp"]})
+            e["alerts"] += 1
+            e["last"] = a["timestamp"]
+            e["agents"].add(a["agent"]["name"])
+            for name in tagged:
+                stage, tid, canon, weight = _TACTIC_BY_NAME.get(name.casefold(), (None, None, name, 1.0))
+                row = e["tactics"].setdefault(canon, {"tactic": canon, "tactic_id": tid, "stage": stage, "as_tagged": set(),
+                                                      "first_seen": a["timestamp"], "alerts": 0, "max_level": 0,
+                                                      "techniques": collections.Counter(), "weight": weight})
+                row["as_tagged"].add(name)
+                row["last_seen"] = a["timestamp"]
+                row["alerts"] += 1
+                row["max_level"] = max(row["max_level"], r["level"])
+                row["techniques"].update(r["mitre"].get("id") or [])
+    rows = []
+    for key, e in entities.items():
+        if len(e["tactics"]) < min_tactics:
+            continue
+        chain = sorted(e["tactics"].values(), key=lambda c: (c["first_seen"], c["stage"] or 99))
+        for c in chain:
+            c["as_tagged"] = sorted(c["as_tagged"])
+            c["techniques"] = [t for t, _ in c["techniques"].most_common(10)]
+        staged = [c["stage"] for c in chain if c["stage"] is not None]
+        steps = sum(1 for x, y in zip(staged, staged[1:]) if y > x)
+        points = sum(c["weight"] for c in chain)
+        furthest = max((c for c in chain if c["stage"] is not None), key=lambda c: c["stage"], default=None)
+        row = {"entity": key, "score": round(points + PROGRESSION_WEIGHT * steps, 2),
+               "score_parts": {"tactic_weights": round(points, 2), "forward_steps": steps, "progression_points": round(PROGRESSION_WEIGHT * steps, 2)},
+               "tactics": len(chain), "furthest_stage": furthest["tactic"] if furthest else None,
+               "max_level": max(c["max_level"] for c in chain), "alerts": e["alerts"], "first_seen": e["first"], "last_seen": e["last"],
+               "chain": chain, "agents": sorted(e["agents"])}
+        rows.append(row)
+    rows.sort(key=lambda x: (-x["score"], -x["max_level"], x["entity"]))
+    return {"data": {"entity_type": etype, "window": window, "wazuh_major_version": 4, "alerts_with_tactics": with_tactics,
+                     "min_tactics": min_tactics, "entities_found": len(rows), "entities": rows[:limit],
+                     "scoring": {"formula": "sum of distinct tactic weights + progression_weight x forward steps",
+                                 "progression_weight": PROGRESSION_WEIGHT, "tactic_weights": {name: float(w) for _, name, w in TACTICS},
+                                 "unknown_tactic_weight": 1.0},
+                     "note": "A ranking for review, not a verdict: tactics come from the rules that fired. Check the chain and its "
+                             "first_seen order before acting."}}
 
 
 def search_external_context(env, args):
@@ -755,6 +1035,17 @@ def get_wazuh_manager_error_logs(env, args):
 def validate_wazuh_connection(env, args):
     return {"status": "connected", "wazuh_api": {"reachable": True, "version": WAZUH_VERSION, "latency_ms": 4},
             "wazuh_indexer": {"reachable": True, "latency_ms": 7}, "authentication": "ok", "mock": True}
+
+
+def check_index_schema(env, args):
+    families = [("alerts", "wazuh-alerts-*", 31, 10), ("vulnerabilities", "wazuh-states-vulnerabilities-*", 1, 7),
+                ("inventory", "wazuh-states-inventory-*", 6, 8), ("sca", "wazuh-states-sca-*", 1, 5), ("fim", "wazuh-states-fim-*", 2, 4)]
+    return {"data": {"verdict": "ok", "wazuh_major_version": 4,
+                     "families": [{"family": f, "index": i, "matching_indices": n, "status": "ok", "fields": [], "fields_ok": ok}
+                                  for f, i, n, ok in families],
+                     "note": "Only fields that are not plainly mapped are listed. 'missing' and 'partial' fields make filters and "
+                             "aggregations on them return nothing or too little without an error; 'not_seen_yet' fields are fine "
+                             "(the index maps them when a document first has one)."}}
 
 
 # ---------------------------------------------------------------------------

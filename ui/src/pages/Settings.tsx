@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Cpu, Loader2, Plug, Save, Send, Server } from "lucide-react";
+import { Copy, Cpu, Eye, EyeOff, Loader2, Plug, Save, Send, Server } from "lucide-react";
 import { useProviders, useSaveSettings, useSettings } from "@/api/hooks";
 import { api, errorMessage } from "@/api/client";
 import type { ModelTestResult, Settings as SettingsT, WazuhTestResult } from "@/api/types";
@@ -12,7 +12,6 @@ import { useToast } from "@/lib/toast";
 import { cn } from "@/lib/cn";
 
 type Tab = "general" | "wazuh" | "models" | "ingestion" | "notifications" | "observability" | "swarm";
-const TOOLSETS = ["alerts", "agents", "vulnerabilities", "analysis", "compliance", "system", "response", "web_search"];
 const NOTIFY = ["critical_case", "approval_needed", "action_failed", "action_executed", "run_failed"];
 
 export default function Settings() {
@@ -76,7 +75,7 @@ export default function Settings() {
             <Field label="Organization name">
               <input className="input" disabled={!editable} value={s.org.name} onChange={(e) => set("org", { name: e.target.value })} />
             </Field>
-            <Field label="Timezone" hint="IANA name, used for reports and business-hours rules.">
+            <Field label="Timezone" hint="IANA name, e.g. Europe/Berlin. Sets the hours of the business-hours rule in Policy.">
               <input className="input" disabled={!editable} value={s.org.timezone} onChange={(e) => set("org", { timezone: e.target.value })} placeholder="UTC" />
             </Field>
             <Field label="Logo initials">
@@ -107,15 +106,16 @@ export default function Settings() {
               <Field label="Minimum Wazuh rule level" hint="Alerts below this level are ignored.">
                 <input className="input" type="number" min={0} max={15} disabled={!editable} value={s.ingestion.min_level} onChange={(e) => set("ingestion", { min_level: Number(e.target.value) })} />
               </Field>
-              <Field label="Dedup window (minutes)">
-                <input className="input" type="number" min={0} disabled={!editable} value={s.ingestion.dedup_window_min} onChange={(e) => set("ingestion", { dedup_window_min: Number(e.target.value) })} />
-              </Field>
               <Field label="Case grouping window (minutes)" hint="Related alerts within this window join the same incident.">
                 <input className="input" type="number" min={0} disabled={!editable} value={s.ingestion.group_window_min} onChange={(e) => set("ingestion", { group_window_min: Number(e.target.value) })} />
               </Field>
             </div>
-            <Field label="Webhook ingest key" hint="Send as the X-Autopilot-Ingest-Key header from your Wazuh integration script.">
+            <Field
+              label="Webhook ingest key"
+              hint="Send as the X-Autopilot-Ingest-Key header from your Wazuh integration script. The saved key is shown masked; type a new one to replace it."
+            >
               <input className="input font-mono" disabled={!editable} value={s.ingestion.ingest_key} onChange={(e) => set("ingestion", { ingest_key: e.target.value })} />
+              {editable && <IngestKeyReveal saved={q.data?.ingestion.ingest_key} />}
             </Field>
           </Section>
         )}
@@ -160,6 +160,49 @@ export default function Settings() {
   );
 }
 
+/** Fetches the full ingest key on demand. Lives inside the Ingestion tab, so leaving the tab drops the key from memory. */
+function IngestKeyReveal({ saved }: { saved: string | undefined }) {
+  const toast = useToast();
+  const [key, setKey] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  // a save may have replaced the key; what was revealed before is stale
+  useEffect(() => setKey(null), [saved]);
+  const reveal = async () => {
+    setBusy(true);
+    try {
+      setKey((await api.get<{ ingest_key: string }>("/settings/ingest-key")).ingest_key);
+    } catch (e) {
+      toast.error("Couldn't reveal the key", errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (key === null)
+    return (
+      <button type="button" className="btn-secondary btn-sm mt-2" onClick={reveal} disabled={busy}>
+        {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Eye className="h-3.5 w-3.5" />} Reveal saved key
+      </button>
+    );
+  return (
+    <div className="mt-2 flex items-center gap-2 rounded-lg border border-line bg-deep px-3 py-2">
+      <code className="min-w-0 flex-1 break-all font-mono text-xs">{key}</code>
+      <button
+        type="button"
+        className="btn-ghost btn-sm"
+        aria-label="Copy key"
+        onClick={() => {
+          navigator.clipboard?.writeText(key).then(() => toast.success("Copied"), () => toast.error("Copy failed"));
+        }}
+      >
+        <Copy className="h-3.5 w-3.5" />
+      </button>
+      <button type="button" className="btn-ghost btn-sm" aria-label="Hide key" onClick={() => setKey(null)}>
+        <EyeOff className="h-3.5 w-3.5" />
+      </button>
+    </div>
+  );
+}
+
 function Section({ title, desc, children }: { title: string; desc?: string; children: ReactNode }) {
   return (
     <Card className="space-y-4 p-5">
@@ -183,7 +226,7 @@ function WazuhTab({ s, set, editable }: { s: SettingsT; set: SetFn; editable: bo
     try {
       setRes(await api.post<WazuhTestResult>("/settings/test/wazuh", s.wazuh));
     } catch (e) {
-      setRes({ ok: false, latency_ms: 0, tools_total: 0, tools_read: 0, tools_write: 0, write_scope: false, version: "", error: errorMessage(e) });
+      setRes({ ok: false, latency_ms: 0, tools_total: 0, tools_read: 0, tools_write: 0, write_scope: null, version: null, error: errorMessage(e) });
     } finally {
       setBusy(false);
     }
@@ -204,23 +247,6 @@ function WazuhTab({ s, set, editable }: { s: SettingsT; set: SetFn; editable: bo
           <Toggle checked={s.wazuh.verify_tls} disabled={!editable} onChange={(v) => set("wazuh", { verify_tls: v })} label="Verify TLS certificate" />
         </div>
       </div>
-      <Field label="Toolsets exposed to agents" hint="Smaller toolsets improve tool selection on local models. State-changing response tools are never given to agents; the platform executor uses them after approval.">
-        <div className="flex flex-wrap gap-2">
-          {TOOLSETS.map((t) => {
-            const on = s.wazuh.toolsets.includes(t);
-            return (
-              <button
-                key={t}
-                disabled={!editable}
-                onClick={() => set("wazuh", { toolsets: on ? s.wazuh.toolsets.filter((x) => x !== t) : [...s.wazuh.toolsets, t] })}
-                className={cn("rounded-lg border px-3 py-1.5 text-sm", on ? "border-accent/50 bg-accent/10 text-accent" : "border-line text-muted hover:text-fg")}
-              >
-                {t}
-              </button>
-            );
-          })}
-        </div>
-      </Field>
       <div>
         <button className="btn-secondary" onClick={test} disabled={busy}>
           {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plug className="h-4 w-4" />} Test connection
@@ -288,9 +314,6 @@ function NotificationsTab({ s, set, editable }: { s: SettingsT; set: SetFn; edit
     <Section title="Notifications" desc="Tell the team when something needs a human.">
       <Field label="Slack incoming webhook URL">
         <input className="input font-mono" type="password" disabled={!editable} value={s.notifications.slack_webhook_url} onChange={(e) => set("notifications", { slack_webhook_url: e.target.value })} placeholder="https://hooks.slack.com/services/…" />
-      </Field>
-      <Field label="Email recipients" hint="Comma-separated">
-        <input className="input" disabled={!editable} value={s.notifications.email_to} onChange={(e) => set("notifications", { email_to: e.target.value })} />
       </Field>
       <Field label="Notify on">
         <TagInput

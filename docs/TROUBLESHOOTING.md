@@ -12,6 +12,7 @@ Start with **Agent Health** (component status: database, Wazuh MCP, model, sched
 | Logged out after every restart | Set `AUTOPILOT_SECRET_KEY`, or keep the `autopilot-data` volume (a generated key is stored there). |
 | Setup wizard doesn't appear | `AUTOPILOT_ADMIN_PASSWORD` was set, so an admin already exists. Sign in with `AUTOPILOT_ADMIN_EMAIL`. |
 | Runs marked "Interrupted by platform restart" | Expected. Runs in flight during a restart are failed on boot; replay them from Runs. |
+| After running the demo, production fails with a Postgres password authentication error, or the log says it deactivated accounts with the demo password | The demo and production compose files share volumes. Run `docker compose -f docker-compose.yml -f docker-compose.demo.yml down -v`, then the production `docker compose up -d`. `-v` deletes every volume of the project (database, platform data, downloaded models). |
 
 ## Wazuh MCP
 
@@ -22,6 +23,7 @@ Start with **Agent Health** (component status: database, Wazuh MCP, model, sched
 | Actions fail with a scope or permission error | Same as above. |
 | Action executed but not verified | Wazuh accepted the command but the check tool didn't confirm it. Look at the action's verification note and the Responder's finding. The agent may be disconnected, or the active-response script missing. |
 | No new alerts | **Settings → Ingestion**: mode must include poll (or configure the webhook), and `min_level` may be too high. Health shows the last poll and any error. |
+| Health shows alert ingestion degraded with "Wazuh MCP returned incomplete alerts (...)" | Wazuh MCP Server 5.3+ reported a partial result (failed Indexer shards or a cut response). Autopilot keeps its place and reads the window again, so fix the Indexer problem named in the message. Alerts still in the Indexer are picked up then; a restart in the meantime resumes from only the last 15 minutes, and one poll reads at most 10,000 alerts. |
 
 ## Agents and models
 

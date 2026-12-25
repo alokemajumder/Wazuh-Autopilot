@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ArrowLeft, ArrowRight, Check, Save } from "lucide-react";
 import { useAgent, useAgentPrompt, useAgents, useProviders, useSkills, useUpdateAgent } from "@/api/hooks";
@@ -224,6 +224,19 @@ function HealthTab({ a }: { a: AgentT }) {
   );
 }
 
+/** The Configuration form's fields as the server has them. */
+function formOf(a: AgentT) {
+  return {
+    enabled: a.enabled,
+    override: !a.model.inherited,
+    provider: a.model.provider,
+    modelId: a.model.model_id,
+    cap: a.autonomy_cap,
+    sel: a.skills.map((s) => s.id),
+    extra: a.system_prompt_extra ?? "",
+  };
+}
+
 function Config({ a }: { a: AgentT }) {
   const { can } = useAuth();
   const editable = can("agents:write");
@@ -237,16 +250,27 @@ function Config({ a }: { a: AgentT }) {
   const [modelId, setModelId] = useState(a.model.model_id);
   const [cap, setCap] = useState<AutonomyLevel>(a.autonomy_cap);
   const [sel, setSel] = useState<string[]>(a.skills.map((s) => s.id));
-  const [extra, setExtra] = useState("");
+  const [extra, setExtra] = useState(a.system_prompt_extra ?? "");
 
+  // The agent refetches whenever a run is active (SSE invalidates it). Take the server's values only for a
+  // different agent, or while the form has no unsaved edits; otherwise a refetch would wipe what was typed.
+  const server = JSON.stringify(formOf(a));
+  const loaded = useRef({ id: a.id, server });
   useEffect(() => {
-    setEnabled(a.enabled);
-    setOverride(!a.model.inherited);
-    setProvider(a.model.provider);
-    setModelId(a.model.model_id);
-    setCap(a.autonomy_cap);
-    setSel(a.skills.map((s) => s.id));
-  }, [a]);
+    const pristine = JSON.stringify({ enabled, override, provider, modelId, cap, sel, extra }) === loaded.current.server;
+    if (a.id !== loaded.current.id || (pristine && server !== loaded.current.server)) {
+      const f = formOf(a);
+      setEnabled(f.enabled);
+      setOverride(f.override);
+      setProvider(f.provider);
+      setModelId(f.modelId);
+      setCap(f.cap);
+      setSel(f.sel);
+      setExtra(f.extra);
+      loaded.current = { id: a.id, server };
+    }
+    // deps: only a change on the server side should run this, not every keystroke
+  }, [a.id, server]);
 
   const plist = providers.data?.length ? providers.data : FALLBACK_PROVIDERS;
   const save = () =>
@@ -256,9 +280,17 @@ function Config({ a }: { a: AgentT }) {
         autonomy_cap: cap,
         skills: sel,
         model_override: override ? { provider, model_id: modelId } : null,
-        ...(extra.trim() ? { system_prompt_extra: extra.trim() } : {}),
+        // sent whenever it differs from what's stored, including empty to clear it
+        ...(extra.trim() !== (a.system_prompt_extra ?? "") ? { system_prompt_extra: extra.trim() } : {}),
       },
-      { onSuccess: () => toast.success("Agent updated", a.name), onError: (e) => toast.error("Save failed", errorMessage(e)) },
+      {
+        onSuccess: () => {
+          // what was just saved is the new baseline, so the form counts as pristine and later refetches sync again
+          loaded.current = { id: a.id, server: JSON.stringify({ enabled, override, provider, modelId, cap, sel, extra }) };
+          toast.success("Agent updated", a.name);
+        },
+        onError: (e) => toast.error("Save failed", errorMessage(e)),
+      },
     );
 
   return (
@@ -349,8 +381,8 @@ function PromptTab({ id }: { id: string }) {
           <CardHeader title="Skills injected" />
           <div className="flex flex-wrap gap-1.5 p-5 pt-3">
             {p.skills_injected.map((s) => (
-              <span key={s} className="chip">
-                {s}
+              <span key={s.id} className="chip" title={s.description}>
+                {s.id}
               </span>
             ))}
           </div>

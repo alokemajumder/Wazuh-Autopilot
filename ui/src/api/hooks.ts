@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient, type QueryKey } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryKey } from "@tanstack/react-query";
 import { api } from "./client";
 import type * as T from "./types";
 
@@ -11,12 +11,15 @@ export function asList<X>(data: T.List<X> | X[] | undefined | null): T.List<X> {
 
 type Params = Record<string, string | number | boolean | undefined | null>;
 
-function useList<X>(key: QueryKey, path: string, params?: Params, opts?: { enabled?: boolean; refetchInterval?: number }) {
+/** Pass `limit` and `offset` in params to page; without them the newest 200 rows come back. */
+function useList<X>(key: QueryKey, path: string, params?: Params, opts?: { enabled?: boolean; refetchInterval?: number; keepPrevious?: boolean }) {
   return useQuery({
     queryKey: [...key, params ?? {}],
     queryFn: async () => asList(await api.get<T.List<X> | X[]>(path, { limit: 200, ...params })),
     enabled: opts?.enabled,
     refetchInterval: opts?.refetchInterval,
+    // paged lists keep the current page on screen while the next one loads
+    placeholderData: opts?.keepPrevious ? keepPreviousData : undefined,
   });
 }
 
@@ -45,7 +48,7 @@ export const useDashboard = (range: string) =>
   });
 
 // ---- Alerts ----
-export const useAlerts = (params?: Params) => useList<T.Alert>(["alerts"], "/alerts", params);
+export const useAlerts = (params?: Params) => useList<T.Alert>(["alerts"], "/alerts", params, { keepPrevious: true });
 export const useAlert = (id?: string) => useOne<T.Alert>(["alerts", "one", id], `/alerts/${id}`, !!id);
 export function useTriageAlert() {
   const inv = useInvalidate();
@@ -56,7 +59,7 @@ export function useTriageAlert() {
 }
 
 // ---- Cases ----
-export const useCases = (params?: Params) => useList<T.Case>(["cases"], "/cases", params);
+export const useCases = (params?: Params) => useList<T.Case>(["cases"], "/cases", params, { keepPrevious: true });
 export const useCase = (id?: string) => useOne<T.CaseDetail>(["cases", "one", id], `/cases/${id}`, !!id);
 export function useUpdateCase(id: string) {
   const inv = useInvalidate();
@@ -163,7 +166,7 @@ export function useRunWorkflow() {
 }
 
 // ---- Runs ----
-export const useRuns = (params?: Params) => useList<T.RunSummary>(["runs"], "/runs", params, { refetchInterval: 15_000 });
+export const useRuns = (params?: Params) => useList<T.RunSummary>(["runs"], "/runs", params, { refetchInterval: 15_000, keepPrevious: true });
 export const useRun = (id?: string, live = false) =>
   useOne<T.Run>(["runs", "one", id], `/runs/${id}`, !!id, live ? 2500 : undefined);
 export function useRunOp() {
@@ -192,12 +195,12 @@ export function useRunEval() {
 }
 
 // ---- Governance ----
-export const usePolicy = () => useOne<T.Policy>(["policy"], "/policy");
+export const usePolicy = (enabled = true) => useOne<T.Policy>(["policy"], "/policy", enabled);
 export function useSavePolicy() {
   const inv = useInvalidate();
   return useMutation({ mutationFn: (p: T.Policy) => api.put<T.Policy>("/policy", p), onSuccess: () => inv(["policy"]) });
 }
-export const useAudit = (params?: Params) => useList<T.AuditEntry>(["audit"], "/audit", params);
+export const useAudit = (params?: Params) => useList<T.AuditEntry>(["audit"], "/audit", params, { keepPrevious: true });
 
 // ---- Settings ----
 export const useSettings = () => useOne<T.Settings>(["settings"], "/settings");

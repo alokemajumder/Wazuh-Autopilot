@@ -3,7 +3,7 @@
 # - backend: pytest (platform, policy, skills accuracy against the Wazuh ruleset)
 # - ui: type-check and production build
 # - mock-wazuh: smoke test
-# - docker: build images and scan with Trivy
+# - docker: build the platform and mock-wazuh images; scan the platform image with Trivy
 # =============================================================================
 
 name: CI
@@ -15,6 +15,9 @@ on:
     branches: [main]
   schedule:
     - cron: "17 6 * * 1"   # Mondays: re-run against the newest dependency releases
+
+permissions:
+  contents: read
 
 jobs:
   backend:

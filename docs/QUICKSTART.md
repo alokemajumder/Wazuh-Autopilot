@@ -24,7 +24,7 @@ The demo uses the scripted `demo` model. Each agent follows a fixed procedure bu
 5. **Playground**: chat with one agent in dry-run mode and watch its tool calls stream.
 6. **Settings → Models**: switch to a real provider (Bedrock, Anthropic, OpenAI-compatible, NVIDIA NIM, vLLM, LiteLLM, Ollama) to see real reasoning against the same fleet.
 
-Stop it with `docker compose -f docker-compose.yml -f docker-compose.demo.yml down` (add `-v` to wipe data).
+Stop it with `docker compose -f docker-compose.yml -f docker-compose.demo.yml down -v`. The `-v` wipes the demo data, and you need it before a production install on the same machine: the demo and production files share their volumes, and the demo database holds five accounts with the password above. Started outside demo mode, Autopilot deactivates any account that still has it.
 
 ### Without Docker
 

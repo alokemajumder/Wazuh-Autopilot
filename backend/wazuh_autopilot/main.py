@@ -1,6 +1,7 @@
 """Wazuh Autopilot — agentic SOC platform for Wazuh, built on Strands Agents."""
 
 import asyncio
+import hmac
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -30,9 +31,9 @@ log = logging.getLogger("autopilot")
 
 
 class _RedactTokens(logging.Filter):
-    """Access logs must not carry credentials passed as ?token= (the SSE stream authenticates that way)."""
+    """Access logs must not carry what is passed as ?ticket= (the SSE stream) or, from old clients, ?token=."""
 
-    _re = __import__("re").compile(r"(token=)[^&\s\"]+")
+    _re = __import__("re").compile(r"((?:token|ticket)=)[^&\s\"]+")
 
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.args, tuple):
@@ -63,9 +64,13 @@ def _setup_otel() -> None:
 
 async def _poll_loop() -> None:
     while True:
-        with session_scope() as db:
-            interval = int(get_section(db, "ingestion").get("poll_interval_s", 30))
-        await asyncio.to_thread(poller.poll_once)
+        interval = 30
+        try:  # one bad setting or a locked database must not end polling until the next restart
+            with session_scope() as db:
+                interval = int(get_section(db, "ingestion").get("poll_interval_s") or 30)
+            await asyncio.to_thread(poller.poll_once)
+        except Exception:
+            log.exception("poll loop iteration failed")
         await asyncio.sleep(max(10, interval))
 
 
@@ -73,19 +78,28 @@ async def _scheduler_loop() -> None:
     last_minute = None
     while True:
         now = utcnow().replace(second=0, microsecond=0)
+        orchestrator.scheduler_seen_at = utcnow()
         if now != last_minute:
             last_minute = now
-            with session_scope() as db:
-                due = [w.id for w in db.query(Workflow).filter_by(enabled=True).all()
-                       if (w.trigger or {}).get("type") == "schedule" and cron_matches(w.trigger.get("cron", ""), now)]
+            # Each step is guarded on its own: a failure in one must not stop the others or end the loop.
+            due = []
+            try:
+                with session_scope() as db:
+                    due = [w.id for w in db.query(Workflow).filter_by(enabled=True).all()
+                           if (w.trigger or {}).get("type") == "schedule" and cron_matches(w.trigger.get("cron", ""), now)]
+            except Exception:
+                log.exception("could not read scheduled workflows")
             for wf_id in due:
                 try:
                     await asyncio.to_thread(orchestrator.start_run, wf_id, {}, "schedule")
                 except Exception:
                     log.exception("scheduled run %s failed to start", wf_id)
-            await asyncio.to_thread(orchestrator.expire_actions)
-            if now.minute == 0:
-                await asyncio.to_thread(_retention)
+            try:
+                await asyncio.to_thread(orchestrator.expire_actions)
+                if now.minute == 0:
+                    await asyncio.to_thread(_retention)
+            except Exception:
+                log.exception("scheduler housekeeping failed")
         await asyncio.sleep(15)
 
 
@@ -109,6 +123,7 @@ def _recover_interrupted_runs() -> None:
 async def lifespan(app: FastAPI):
     init_db()
     _recover_interrupted_runs()
+    orchestrator.recover_actions()
     _setup_otel()
     bus.bind_loop(asyncio.get_running_loop())
     tasks = []
@@ -129,12 +144,19 @@ if cfg.cors_origins:
                        allow_methods=["*"], allow_headers=["*"])
 
 
+CSP = ("default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self'; "
+       "object-src 'none'; base-uri 'self'; frame-ancestors 'none'")
+
+
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "no-referrer")
+    # Agent findings are rendered as markdown and can carry attacker-chosen text from alerts: nothing on the
+    # page may load from, or send to, another origin.
+    response.headers.setdefault("Content-Security-Policy", CSP)
     return response
 
 
@@ -149,7 +171,10 @@ def health():
 
 
 @app.get("/metrics", response_class=PlainTextResponse)
-def metrics():
+def metrics(request: Request):
+    expected = get_config().metrics_token
+    if expected and not hmac.compare_digest(request.headers.get("authorization", ""), f"Bearer {expected}"):
+        return PlainTextResponse("", status_code=401, headers={"WWW-Authenticate": "Bearer"})
     db = SessionLocal()
     try:
         if not get_section(db, "observability").get("prometheus_enabled", True):

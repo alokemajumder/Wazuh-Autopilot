@@ -17,6 +17,9 @@ MCP_READ_TOOLS = {
     "get_wazuh_weekly_stats", "validate_wazuh_connection", "list_wazuh_clusters",
     "wazuh_check_blocked_ip", "wazuh_check_agent_isolation", "wazuh_check_process", "wazuh_check_user_status",
     "wazuh_check_file_quarantine",
+    # added in Wazuh MCP Server 5.3.0; lookup_threat_intel is listed only when the server sets WAZUH_THREAT_INTEL=true
+    "get_entity_timeline", "get_attack_chains", "get_vulnerability_priorities", "check_vulnerability_pipeline",
+    "check_index_schema", "lookup_threat_intel",
     "get_wazuh_statistics", "get_wazuh_cluster_health", "get_wazuh_cluster_nodes", "get_wazuh_remoted_stats",
     "get_wazuh_log_collector_stats", "search_wazuh_manager_logs", "get_wazuh_manager_error_logs",
     "validate_wazuh_connection", "list_wazuh_clusters",

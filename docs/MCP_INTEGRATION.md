@@ -1,6 +1,6 @@
 # Wazuh MCP Server Integration
 
-Autopilot reaches Wazuh only through [alokemajumder/Wazuh-MCP-Server](https://github.com/alokemajumder/Wazuh-MCP-Server) v5.2.x (Wazuh 4.8–4.14 and 5.0), over MCP Streamable HTTP at `<base>/mcp`. Tool names and input schemas are the same from 5.2.0 to 5.2.4, the latest. Run 5.2.2 or later: it fixes an unauthenticated denial of service ([GHSA-cmrq-72r4-6g34](https://github.com/alokemajumder/Wazuh-MCP-Server/security/advisories/GHSA-cmrq-72r4-6g34)).
+Autopilot reaches Wazuh only through [alokemajumder/Wazuh-MCP-Server](https://github.com/alokemajumder/Wazuh-MCP-Server) v5.2.x or 5.3.x (Wazuh 4.8–4.14 and 5.0), over MCP Streamable HTTP at `<base>/mcp`. 5.3.0 is the latest; it adds five read tools and an opt-in sixth and changes no existing tool name or input schema, so 5.2.x servers keep working and agents simply don't see the new tools there. Run 5.2.2 or later: it fixes an unauthenticated denial of service ([GHSA-cmrq-72r4-6g34](https://github.com/alokemajumder/Wazuh-MCP-Server/security/advisories/GHSA-cmrq-72r4-6g34)).
 
 ## Connect
 
@@ -25,13 +25,28 @@ Server settings that affect execution:
 
 | Who | Tools | Why |
 |---|---|---|
-| Agents | 37 query tools + 5 `wazuh_check_*` tools, per agent allowlist (the server's `security_investigation`, `threat_hunt`, `compliance_audit` and `vulnerability_assessment` are MCP prompts, not tools, so agents don't use them) | Investigation and verification |
+| Agents | 42 query tools + 5 `wazuh_check_*` tools on 5.3.x (37 + 5 on 5.2.x), per agent allowlist. The server's prompts (`security_investigation`, `alert_triage` and the rest) are MCP prompts, not tools, so agents don't use them | Investigation and verification |
 | Platform executor | 9 action tools + 5 rollback tools | Approved response actions only |
 | Ingestion poller | `get_wazuh_alerts` | Pull mode (Settings → Ingestion) |
 
 The agents' MCP client drops every state-changing tool (`^wazuh_(?!check_)`) when it lists tools, and a pre-tool hook blocks any that slip through. Both are covered by tests (`backend/tests/test_policy_catalog.py`, `test_roster_skills.py`).
 
 Toolsets on the MCP server (`WAZUH_TOOLSETS`) still apply. Hiding `response` there disables execution, and hiding `web_search` keeps indicators from going to the external search provider.
+
+Tools added in 5.3.0 and who holds them:
+
+| Tool | Agents |
+|---|---|
+| `get_entity_timeline` | correlation, investigation, threat-intel, threat-hunter |
+| `get_attack_chains` | correlation, investigation, threat-hunter |
+| `get_vulnerability_priorities` (needs `WAZUH_VULN_INTEL=true` on the server) | vuln-management |
+| `check_vulnerability_pipeline` | vuln-management, platform-engineer |
+| `check_index_schema` | platform-engineer |
+| `lookup_threat_intel` (listed only with `WAZUH_THREAT_INTEL=true`; sends indicators to VirusTotal and the other configured services) | threat-intel |
+
+An install upgraded from an earlier Autopilot picks these up at boot for agents whose tool list was never edited; edited agents keep their list.
+
+5.3.0 ends a result that is missing parts with a `[Result completeness: PARTIAL]` notice. The executor treats a partial `wazuh_check_*` result as inconclusive, and the poller ingests a partial alert page, keeps its cursor and reports the reason under **Health**, so the window is read again.
 
 ## Alerts in
 
@@ -43,4 +58,4 @@ Toolsets on the MCP server (`WAZUH_TOOLSETS`) still apply. Hiding `response` the
 
 ## Mock server
 
-`mock-wazuh/` implements the same 56 tool names (all but the multi-cluster-only `list_wazuh_clusters`) and input schemas, the same result format, the same auth flow and the production `confirm=true` gate against a simulated fleet. The demo overlay uses it, and it's handy for testing agent changes without touching production Wazuh. Don't point it at anything real.
+`mock-wazuh/` implements the same 61 tool names as a default 5.3.0 server (all but the multi-cluster-only `list_wazuh_clusters` and the opt-in `lookup_threat_intel`) and input schemas, the same result format, the same auth flow and the production `confirm=true` gate against a simulated fleet. The demo overlay uses it, and it's handy for testing agent changes without touching production Wazuh. Don't point it at anything real.

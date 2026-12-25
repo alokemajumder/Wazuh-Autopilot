@@ -7,7 +7,7 @@ Wazuh Autopilot ships as one image (UI built in) plus Postgres. For a first look
 | | |
 |---|---|
 | Host | Linux or macOS with Docker and Compose v2.24+; 2 vCPU / 2 GB RAM for the platform (more for local models) |
-| Wazuh | [Wazuh MCP Server](https://github.com/alokemajumder/Wazuh-MCP-Server) v5.2.2 or later (5.2.4 is current) reachable from the container ([MCP_INTEGRATION.md](MCP_INTEGRATION.md)) |
+| Wazuh | [Wazuh MCP Server](https://github.com/alokemajumder/Wazuh-MCP-Server) v5.2.2 or later (5.3.0 is current) reachable from the container ([MCP_INTEGRATION.md](MCP_INTEGRATION.md)) |
 | Model | Bedrock, Anthropic, OpenAI-compatible, NVIDIA NIM, vLLM, LiteLLM or Ollama ([MODEL_PROVIDERS.md](MODEL_PROVIDERS.md)) |
 
 ## Install
@@ -27,12 +27,19 @@ Minimum `.env`:
 | `MODEL_PROVIDER`, `MODEL_ID`, `MODEL_BASE_URL`, `MODEL_API_KEY`, `AWS_REGION` | Default model (can also be set in the wizard) |
 | `AUTOPILOT_ADMIN_EMAIL`, `AUTOPILOT_ADMIN_PASSWORD` | Pre-create the admin; leave the password empty to use the setup wizard |
 | `AUTOPILOT_PORT` (8480), `AUTOPILOT_BIND` (127.0.0.1) | Published port |
+| `AUTOPILOT_INGEST_KEY` | Webhook key for `POST /api/v1/ingest/wazuh` (generated if unset; read it under **Settings → Ingestion → Reveal**) |
+| `AUTOPILOT_METRICS_TOKEN` | If set, `GET /metrics` needs `Authorization: Bearer <token>` (open otherwise) |
+| `AUTOPILOT_TOKEN_TTL_MINUTES` (720) | Session lifetime |
+| `AUTOPILOT_CORS_ORIGINS` | Comma-separated origins allowed to call the API from a browser (none by default) |
+| `AUTOPILOT_ORG_NAME` | Organisation name shown in the console and given to agents |
+| `AUTOPILOT_SCHEDULER` (true) | `false` stops scheduled workflows, action expiry and trace retention in this process |
+| `LOG_LEVEL` (INFO) | Log verbosity |
 
 Settings live in the database after first boot. Environment values only seed them.
 
 The port binds to loopback. For remote access put a TLS reverse proxy (nginx, Caddy, Traefik, an ALB) in front of 8480. SSE (`/api/v1/events/stream`) needs proxy buffering off (`X-Accel-Buffering: no` is already sent).
 
-Optional compose profiles: `--profile ollama`, `--profile vllm` (NVIDIA GPU), `--profile litellm`.
+Optional compose profiles: `--profile ollama`, `--profile vllm` (NVIDIA GPU), `--profile litellm`. Their images are pinned to a release in `docker-compose.yml` (`ollama/ollama:0.40.25`, `vllm/vllm-openai:v0.35.0`, `ghcr.io/berriai/litellm:v1.115.0`); change the tag there to upgrade.
 
 ## Alert ingestion
 
@@ -51,7 +58,7 @@ Alerts at or above `min_level` (default 10) become incidents, grouped by rule an
 - Give people the least role they need (Analyst / Responder / SOC Manager / Auditor). Use scoped API tokens for integrations.
 - Keep the MCP server and 8480 on a private network ([TAILSCALE_MANDATORY.md](TAILSCALE_MANDATORY.md)).
 - Run the eval suites after changing models or skills.
-- Send traces to your observability stack (**Settings → Observability → OTLP endpoint**, applied on restart) and scrape `/metrics`.
+- Send traces to your observability stack (**Settings → Observability → OTLP endpoint**, applied on restart) and scrape `/metrics`. Set `AUTOPILOT_METRICS_TOKEN` if the port is reachable by more than the scraper.
 
 ## Operations
 
@@ -84,7 +91,7 @@ The package declares version ranges, so pip picks the newest Strands and `mcp` r
 pip install -r https://raw.githubusercontent.com/alokemajumder/Wazuh-Autopilot/v<version>/backend/requirements.txt "wazuh-autopilot==<version>"
 ```
 
-`serve` reads the same environment variables as the container. Add `--proxy-headers` behind a reverse proxy. The `[postgres]` extra pulls in the PostgreSQL driver. Without `DATABASE_URL`, SQLite in the data folder is used, which is fine for evaluation, not for production. The data folder is `AUTOPILOT_DATA_DIR`, else `--data-dir`, else `$XDG_DATA_HOME/wazuh-autopilot` (usually `~/.local/share/wazuh-autopilot`).
+`serve` reads the same environment variables as the container. Add `--proxy-headers` behind a reverse proxy. The `[postgres]` extra pulls in the PostgreSQL driver. Without `DATABASE_URL`, SQLite in the data folder is used, which is fine for evaluation, not for production. The data folder is `--data-dir`, else `AUTOPILOT_DATA_DIR`, else `$XDG_DATA_HOME/wazuh-autopilot` (usually `~/.local/share/wazuh-autopilot`).
 
 `wazuh-autopilot demo` starts the mock fleet and the platform in demo mode on port 8080, with data in `…/wazuh-autopilot/demo`.
 

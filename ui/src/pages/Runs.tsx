@@ -1,6 +1,6 @@
 import { useSearchParams } from "react-router-dom";
 import { useAgents, useRuns, useWorkflows } from "@/api/hooks";
-import { Async, Card, PageBody, PageHeader, Select } from "@/components/ui";
+import { Async, Card, PageBody, PageHeader, PAGE_SIZE, Pager, Select } from "@/components/ui";
 import { RunsTable } from "@/components/RunsTable";
 
 export default function Runs() {
@@ -8,13 +8,15 @@ export default function Runs() {
   const status = sp.get("status") ?? "";
   const workflow_id = sp.get("workflow_id") ?? "";
   const agent_id = sp.get("agent_id") ?? "";
-  const runs = useRuns({ status, workflow_id, agent_id });
+  const offset = Math.max(0, Number(sp.get("offset")) || 0);
+  const runs = useRuns({ status, workflow_id, agent_id, limit: PAGE_SIZE, offset });
   const wfs = useWorkflows();
   const agents = useAgents();
   const set = (k: string, v: string) => {
     const n = new URLSearchParams(sp);
     if (v) n.set(k, v);
     else n.delete(k);
+    if (k !== "offset") n.delete("offset");
     setSp(n, { replace: true });
   };
   return (
@@ -26,9 +28,10 @@ export default function Runs() {
             <Select className="w-40" value={status} onChange={(v) => set("status", v)} options={["", "queued", "running", "completed", "failed", "cancelled"].map((s) => ({ value: s, label: s || "All statuses" }))} />
             <Select className="w-56" value={workflow_id} onChange={(v) => set("workflow_id", v)} options={[{ value: "", label: "All workflows" }, ...(wfs.data ?? []).map((w) => ({ value: w.id, label: w.name }))]} />
             <Select className="w-48" value={agent_id} onChange={(v) => set("agent_id", v)} options={[{ value: "", label: "All agents" }, ...(agents.data ?? []).map((a) => ({ value: a.id, label: a.codename }))]} />
-            <span className="ml-auto text-xs text-muted">{runs.data ? `${runs.data.total} runs` : ""}</span>
+            <span className="ml-auto text-xs text-muted">{runs.data ? `${runs.data.total.toLocaleString()} runs` : ""}</span>
           </div>
           <Async q={runs}>{(d) => <RunsTable runs={d.items} />}</Async>
+          {runs.data && <Pager total={runs.data.total} limit={PAGE_SIZE} offset={offset} onChange={(o) => set("offset", o ? String(o) : "")} />}
         </Card>
       </PageBody>
     </div>

@@ -7,12 +7,12 @@ from datetime import timedelta
 from sqlalchemy.orm import Session
 
 from .catalog import ACTIONS_BY_TYPE, DEFAULT_ACTION_RULES
-from .config import get_config
+from .config import DEMO_PASSWORD, get_config
 from .db import Base, engine, session_scope, utcnow
 from .models import (Action, AgentDef, Alert, AuditLog, Case, EvalSuite, Finding, Run, Setting, Span, TimelineEvent,
                      User, Workflow, new_id)
 from .roster import AGENTS, EVAL_SUITES, WORKFLOWS
-from .security import hash_password
+from .security import hash_password, verify_password
 from .settings_store import get_section, set_section
 
 log = logging.getLogger(__name__)
@@ -24,6 +24,7 @@ def init_db() -> None:
         _sync_roster(db)
         _seed_policy(db)
         _seed_admin(db)
+        _retire_demo_accounts(db)
     cfg = get_config()
     if cfg.seed_history:
         with session_scope() as db:
@@ -86,6 +87,24 @@ def _seed_policy(db: Session) -> None:
             set_section(db, key, get_section(db, key))
 
 
+def _retire_demo_accounts(db: Session) -> None:
+    """Outside demo mode, switch off any account that still has the published demo password.
+
+    The demo and production compose files share their volumes, so a database first started in demo mode carries
+    five accounts whose password is in the README. Demo data is not a starting point for production: wipe the
+    volumes (`docker compose down -v`). Until then nobody logs in with the demo password."""
+    if get_config().demo_mode:
+        return
+    retired = [u for u in db.query(User).filter(User.active.is_(True)).all()
+               if u.password_hash and verify_password(DEMO_PASSWORD, u.password_hash)]
+    for u in retired:
+        u.active = False
+    if retired:
+        log.error("Deactivated %d account(s) that still had the published demo password (%s). This database was "
+                  "started in demo mode; wipe it before production use (docker compose down -v), or have an admin "
+                  "set new passwords and re-activate the accounts.", len(retired), ", ".join(u.email for u in retired))
+
+
 def _seed_admin(db: Session) -> None:
     cfg = get_config()
     if db.query(User).count() == 0 and cfg.admin_password:
@@ -104,14 +123,14 @@ def _seed_admin(db: Session) -> None:
 # Demo history
 # ---------------------------------------------------------------------------
 HOSTS = [("001", "web-prod-01", "10.0.1.11"), ("002", "web-prod-02", "10.0.1.12"), ("003", "db-prod-01", "10.0.2.21"),
-         ("004", "dc-01", "10.0.0.10"), ("005", "fin-ws-17", "10.0.5.117"), ("006", "k8s-node-1", "10.0.3.31"),
-         ("007", "k8s-node-2", "10.0.3.32"), ("009", "vpn-gw-01", "10.0.0.2"), ("010", "mail-01", "10.0.0.25"),
-         ("011", "jump-01", "10.0.0.5")]
-SOURCES = [("185.220.101.47", "Germany", 51.3, 9.5), ("45.155.205.233", "Russia", 55.7, 37.6),
-           ("103.145.13.201", "Vietnam", 21.0, 105.8), ("198.51.100.23", "United States", 37.1, -95.7),
-           ("91.240.118.172", "Netherlands", 52.4, 4.9), ("222.186.30.112", "China", 32.1, 118.8),
-           ("179.43.128.10", "Brazil", -23.5, -46.6), ("196.251.83.5", "South Africa", -26.2, 28.0),
-           ("5.188.206.14", "Ukraine", 50.4, 30.5), ("139.59.10.2", "India", 12.97, 77.6)]
+         ("004", "dc-01", "10.0.3.10"), ("005", "fin-ws-17", "10.0.5.117"), ("006", "k8s-node-1", "10.0.4.31"),
+         ("007", "k8s-node-2", "10.0.4.32"), ("009", "vpn-gw-01", "10.0.0.5"), ("010", "mail-01", "10.0.6.25"),
+         ("011", "jump-01", "10.0.0.22")]
+SOURCES = [("185.220.101.45", "Germany", 50.11, 8.68), ("45.155.205.233", "Russia", 55.75, 37.62),
+           ("103.145.13.87", "Vietnam", 21.03, 105.85), ("138.197.93.4", "United States", 40.86, -74.16),
+           ("193.35.18.49", "Netherlands", 52.37, 4.90), ("222.186.30.112", "China", 32.06, 118.78),
+           ("179.43.180.10", "Switzerland", 47.37, 8.54), ("196.251.72.18", "Seychelles", -4.62, 55.45),
+           ("91.240.118.172", "Russia", 59.93, 30.36), ("177.54.144.9", "Brazil", -23.55, -46.63)]
 SCENARIOS = [
     {"rule": "5763", "level": 10, "desc": "sshd: brute force trying to get access to the system. Authentication failed.",
      "groups": ["syslog", "sshd", "authentication_failures"], "mitre": [("T1110", "Brute Force", "Credential Access")],
@@ -252,8 +271,8 @@ def seed_history(db: Session, days: int = 7) -> None:
         sc = SCENARIOS[i % len(SCENARIOS)]
         start = now - timedelta(hours=rnd.uniform(1, days * 24 - 2))
         host = hosts[rnd.choice(sc["hosts"])]
-        src = rnd.choice(SOURCES) if sc["rule"] in {"5712", "31106", "60204"} else None
-        user = rnd.choice(["root", "admin", "svc_backup", "j.doe"]) if sc["rule"] in {"5712", "60204"} else None
+        src = rnd.choice(SOURCES) if sc["rule"] in {"5763", "31152", "60204"} else None
+        user = rnd.choice(["root", "admin", "svc_backup", "j.doe"]) if sc["rule"] in {"5763", "60204"} else None
         burst = [_alert(start + timedelta(seconds=15 * k), sc["rule"], sc["level"], sc["desc"], sc["groups"], host, src,
                         sc["mitre"], user) for k in range(rnd.randint(3, 40))]
         db.add_all(burst)

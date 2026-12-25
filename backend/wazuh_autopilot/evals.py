@@ -210,3 +210,6 @@ def _execute(eval_run_id: str, suite_id: str) -> None:
         with session_scope() as db:
             er = db.get(EvalRun, eval_run_id)
             er.status, er.error, er.finished_at = "failed", f"{type(e).__name__}: {e}", utcnow()
+            tr = db.get(Run, trace_run_id)
+            if tr and tr.status in {"queued", "running"}:
+                tr.status, tr.error, tr.finished_at = "failed", f"{type(e).__name__}: {e}"[:2000], utcnow()
