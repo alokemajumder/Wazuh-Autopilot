@@ -11,6 +11,8 @@ from functools import lru_cache
 from pathlib import Path
 
 VERSION = "3.3.2"
+# Published in the README: every demo account has it. Never valid outside demo mode (seed.py).
+DEMO_PASSWORD = "Autopilot!2026"
 
 
 def _bool(name: str, default: bool = False) -> bool:
@@ -53,7 +55,7 @@ class Config:
 
         # First-boot seeds (editable later in Settings)
         self.admin_email = os.getenv("AUTOPILOT_ADMIN_EMAIL", "admin@autopilot.local")
-        self.admin_password = os.getenv("AUTOPILOT_ADMIN_PASSWORD", "Autopilot!2026" if self.demo_mode else "")
+        self.admin_password = os.getenv("AUTOPILOT_ADMIN_PASSWORD", DEMO_PASSWORD if self.demo_mode else "")
         self.org_name = os.getenv("AUTOPILOT_ORG_NAME", "Acme Corp" if self.demo_mode else "My Organization")
         self.wazuh_mcp_url = os.getenv("WAZUH_MCP_URL", "")
         self.wazuh_mcp_api_key = os.getenv("WAZUH_MCP_API_KEY", "")
@@ -63,6 +65,8 @@ class Config:
         self.model_api_key = os.getenv("MODEL_API_KEY", "")
         self.aws_region = os.getenv("AWS_REGION", "us-east-1")
         self.ingest_key = os.getenv("AUTOPILOT_INGEST_KEY", "")
+        # Optional bearer token for GET /metrics. Unset: open, as Prometheus scrapers usually expect on a private port.
+        self.metrics_token = os.getenv("AUTOPILOT_METRICS_TOKEN", "")
 
     def _persistent_secret(self) -> str:
         # Keep sessions valid across restarts without forcing operators to set a key.

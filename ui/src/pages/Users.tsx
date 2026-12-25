@@ -77,7 +77,7 @@ export default function Users() {
         loading={remove.isPending}
         tone="danger"
         title={`Remove ${del?.name}?`}
-        body="They lose access immediately. Their audit history is kept."
+        body="They lose access immediately. Their comments on incidents are deleted and incidents assigned to them become unassigned. The audit log keeps everything they did."
         confirmLabel="Remove user"
         onConfirm={() =>
           del &&

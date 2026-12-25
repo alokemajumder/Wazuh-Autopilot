@@ -46,7 +46,7 @@ Without a proxy, set the model ID to a LiteLLM route (e.g. `bedrock/global.anthr
 docker compose --profile litellm up -d     # edit litellm/config.yaml first
 ```
 
-Then set base URL `http://litellm:4000` and model ID `soc-default` (or another `model_name` from the config).
+Then set base URL `http://litellm:4000` and model ID `soc-default` (or another `model_name` from the config). The proxy container gets only the provider variables listed under `litellm` in `docker-compose.yml` (AWS, Anthropic, OpenAI and `LITELLM_MASTER_KEY`), not the rest of `.env`; add a line there for any other variable your config reads. Set `LITELLM_MASTER_KEY` and use it as the API key in Autopilot if anything else shares the compose network.
 
 ## Ollama and air-gapped deployments
 
@@ -61,7 +61,7 @@ For a fully offline install:
 
 1. Build or pull the images (`wazuh-autopilot`, `postgres:16-alpine`, `ollama/ollama`) on a connected machine and move them with `docker save` / `docker load`.
 2. Pre-pull the Ollama model and copy the `ollama-data` volume.
-3. Keep the Wazuh MCP Server inside the enclave, and drop or disable its `web_search` toolset (it's the only tool that sends data off-box).
+3. Keep the Wazuh MCP Server inside the enclave, and drop or disable its `web_search` toolset and leave `WAZUH_THREAT_INTEL` off (`search_external_context` and, from 5.3, the opt-in `lookup_threat_intel` are the only tools that send data off-box).
 4. Leave OTLP export empty or point it at an in-enclave collector.
 
 Nothing else in the platform calls out to the internet.

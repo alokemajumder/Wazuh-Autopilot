@@ -103,7 +103,7 @@ function CaseHeader({ c }: { c: CaseT }) {
             <Select
               className="w-52"
               value={c.assignee?.id ?? ""}
-              onChange={(v) => patch({ assignee_id: v || null })}
+              onChange={(v) => patch({ assignee_id: v })}
               options={[{ value: "", label: "Unassigned" }, ...(users.data ?? []).map((u) => ({ value: u.id, label: u.name })), ...(c.assignee && !(users.data ?? []).some((u) => u.id === c.assignee?.id) ? [{ value: c.assignee.id, label: c.assignee.name }] : [])]}
             />
             {upd.isPending && <Spinner />}

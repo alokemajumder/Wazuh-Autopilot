@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from ..audit import audit_user
 from ..catalog import ACTIONS_BY_TYPE
-from ..config import VERSION
+from ..config import VERSION, get_config
 from ..db import get_db, utcnow
 from ..events import bus
 from ..ingest import poller
@@ -18,9 +18,12 @@ from ..metrics import timeseries
 from ..models import AgentDef, AuditLog, DetectionProposal, Report, Run
 from ..orchestrator import orchestrator
 from ..policy import LEVELS, get_policy
-from ..security import Principal, get_principal, require, require_or_setup
+from ..rbac import has_permission
+from ..security import (STREAM_TICKET_TTL_S, Principal, create_stream_ticket, get_principal, require, require_or_setup,
+                        stream_principal)
 from ..serializers import iso
 from ..settings_store import PROVIDERS, PUBLIC_SECTIONS, all_settings, get_section, set_section
+from ..settings_store import defaults as settings_defaults
 from ..swarm.mcp import wazuh
 from ..swarm.providers import build_model
 from .common import client_ip, page
@@ -81,14 +84,32 @@ def read_settings(_: Principal = Depends(require("settings:read")), db: Session 
 @router.put("/settings")
 def write_settings(body: dict, request: Request, principal: Principal = Depends(require("settings:write")),
                    db: Session = Depends(get_db)):
+    updates = {s: v for s, v in body.items() if s in PUBLIC_SECTIONS and isinstance(v, dict)}
+    if "model" in updates and updates["model"].get("provider") not in {None, *[p["id"] for p in PROVIDERS]}:
+        raise HTTPException(400, "unknown model provider")
+    # Background loops read these values, so a wrong type is refused here instead of breaking them later.
+    for section, value in updates.items():
+        base = settings_defaults().get(section, {})
+        for field, v in list(value.items()):
+            want = base.get(field)
+            if isinstance(want, bool):
+                ok = isinstance(v, bool)
+            elif isinstance(want, (int, float)):
+                ok = isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
+            elif isinstance(want, list):
+                ok = isinstance(v, list)
+            elif isinstance(want, str):
+                ok = isinstance(v, str)
+            else:
+                ok = True
+            if not ok:
+                raise HTTPException(422, f"{section}.{field}: expected {type(want).__name__}")
+            if isinstance(want, int) and not isinstance(want, bool) and isinstance(v, float) and v.is_integer():
+                value[field] = int(v)
     changed = []
-    for section, value in body.items():
-        if section not in PUBLIC_SECTIONS or not isinstance(value, dict):
-            continue
+    for section, value in updates.items():
         set_section(db, section, value)
         changed.append(section)
-    if "model" in body and body["model"].get("provider") not in {None, *[p["id"] for p in PROVIDERS]}:
-        raise HTTPException(400, "unknown model provider")
     audit_user(db, principal, "settings.updated", ",".join(changed), {"sections": changed}, client_ip(request))
     db.commit()
     if "wazuh" in changed:
@@ -96,28 +117,67 @@ def write_settings(body: dict, request: Request, principal: Principal = Depends(
     return all_settings(db)
 
 
+@router.get("/settings/ingest-key")
+def reveal_ingest_key(request: Request, principal: Principal = Depends(require("settings:write")),
+                      db: Session = Depends(get_db)):
+    """The webhook key in full, for pasting into the Wazuh integration. Everywhere else it is masked."""
+    audit_user(db, principal, "settings.ingest_key_revealed", "ingestion", {}, client_ip(request))
+    db.commit()
+    return {"ingest_key": get_section(db, "ingestion").get("ingest_key") or ""}
+
+
 @router.get("/settings/providers")
 def providers(_: Principal | None = Depends(require_or_setup("settings:read"))):
     return PROVIDERS
 
 
+KEY_WITHHELD = (" (the saved API key was not sent, because this endpoint differs from the saved one: "
+                "enter the key to test it)")
+# Model settings that don't change where a request goes or whose credentials it carries.
+MODEL_TUNING_FIELDS = {"model_id", "temperature", "max_tokens", "top_p", "context_window", "num_ctx"}
+
+
+def _test_overrides(principal: Principal | None, stored: dict, body: dict | None, allowed: set[str] | None) -> dict:
+    """Unsaved values to test with, from the settings form. Changing them is an edit, so it needs settings:write
+    once setup is done (the setup wizard runs before anyone can log in)."""
+    out = {}
+    for k, v in (body or {}).items():
+        if allowed is not None and k not in allowed:
+            continue
+        if v in (None, "") or (isinstance(v, str) and v.startswith("••••")) or stored.get(k) == v:
+            continue
+        out[k] = v
+    if out and principal is not None and not has_permission(principal.role, "settings:write"):
+        raise HTTPException(403, "missing permission: settings:write (testing unsaved values)")
+    return out
+
+
 @router.post("/settings/test/wazuh")
-def test_wazuh(body: dict | None = None, _: Principal | None = Depends(require_or_setup("settings:read")),
+def test_wazuh(body: dict | None = None, principal: Principal | None = Depends(require_or_setup("settings:read")),
                db: Session = Depends(get_db)):
     settings = get_section(db, "wazuh")
-    for k, v in (body or {}).items():
-        if k in {"mcp_url", "api_key", "verify_tls"} and not (isinstance(v, str) and v.startswith("••••")):
-            settings[k] = v
-    return wazuh.test(settings)
+    over = _test_overrides(principal, settings, body, {"mcp_url", "api_key", "verify_tls"})
+    # The saved key only ever goes to the saved server. Otherwise this endpoint would hand it to any URL.
+    withheld = bool(settings.get("api_key")) and "api_key" not in over and (
+        "mcp_url" in over or over.get("verify_tls") is False)
+    settings.update(over)
+    if withheld:
+        settings["api_key"] = ""
+    result = wazuh.test(settings)
+    if withheld and not result.get("ok"):
+        result["error"] = f"{result.get('error', '')}{KEY_WITHHELD}"
+    return result
 
 
 @router.post("/settings/test/model")
-def test_model(body: dict | None = None, _: Principal | None = Depends(require_or_setup("settings:read")),
+def test_model(body: dict | None = None, principal: Principal | None = Depends(require_or_setup("settings:read")),
                db: Session = Depends(get_db)):
     settings = get_section(db, "model")
-    for k, v in (body or {}).items():
-        if v not in (None, "") and not (isinstance(v, str) and v.startswith("••••")):
-            settings[k] = v
+    over = _test_overrides(principal, settings, body, None)
+    withheld = bool(settings.get("api_key")) and "api_key" not in over and bool(set(over) - MODEL_TUNING_FIELDS)
+    settings.update(over)
+    if withheld:
+        settings["api_key"] = ""
     started = time.time()
     try:
         from strands import Agent
@@ -128,7 +188,8 @@ def test_model(body: dict | None = None, _: Principal | None = Depends(require_o
                 "model_id": settings.get("model_id"), "sample": sample.strip()}
     except Exception as e:
         return {"ok": False, "latency_ms": int((time.time() - started) * 1000), "provider": settings.get("provider"),
-                "model_id": settings.get("model_id"), "error": f"{type(e).__name__}: {str(e)[:400]}"}
+                "model_id": settings.get("model_id"),
+                "error": f"{type(e).__name__}: {str(e)[:400]}{KEY_WITHHELD if withheld else ''}"}
 
 
 @router.post("/settings/test/notifications")
@@ -170,8 +231,16 @@ def system_health(_: Principal = Depends(require("dashboard:read")), db: Session
     comps.append({"id": "model", "name": f"Model ({m.get('provider')})",
                   "status": "degraded" if recent and failed / len(recent) > 0.3 else "healthy", "latency_ms": None,
                   "detail": f"{m.get('model_id')} · {failed}/{len(recent)} runs failed in the last hour"})
-    comps.append({"id": "scheduler", "name": "Scheduler", "status": "healthy", "latency_ms": None,
-                  "detail": f"{orchestrator.running} runs in progress"})
+    seen = orchestrator.scheduler_seen_at
+    if not get_config().scheduler_enabled:
+        sched_status, sched_detail = "unknown", "Disabled (AUTOPILOT_SCHEDULER=false)"
+    elif seen is None or (now - seen).total_seconds() > 120:
+        sched_status = "down"
+        sched_detail = "The scheduler loop has not run for over two minutes: scheduled workflows and action expiry are stopped"
+    else:
+        sched_status, sched_detail = "healthy", f"{orchestrator.running} runs in progress"
+    comps.append({"id": "scheduler", "name": "Scheduler", "status": sched_status, "latency_ms": None,
+                  "detail": sched_detail})
     ing = get_section(db, "ingestion")
     poll_status = "healthy" if not poller.last_error else "degraded"
     if ing.get("mode") == "webhook":
@@ -238,8 +307,13 @@ def review_detection(det_id: str, body: DetectionStatus, principal: Principal = 
 
 
 # -- live events -----------------------------------------------------------------------------------
+@router.post("/events/ticket")
+def event_ticket(principal: Principal = Depends(get_principal)):
+    return {"ticket": create_stream_ticket(principal), "expires_in": STREAM_TICKET_TTL_S}
+
+
 @router.get("/events/stream")
-async def event_stream(request: Request, principal: Principal = Depends(get_principal)):
+async def event_stream(request: Request, principal: Principal = Depends(stream_principal)):
     queue = bus.subscribe()
 
     async def gen():

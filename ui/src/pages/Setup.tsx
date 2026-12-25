@@ -68,7 +68,7 @@ export default function Setup() {
     try {
       setWTest(await api.public.post<WazuhTestResult>("/settings/test/wazuh", wazuh));
     } catch (e) {
-      setWTest({ ok: false, latency_ms: 0, tools_total: 0, tools_read: 0, tools_write: 0, write_scope: false, version: "", error: errorMessage(e) });
+      setWTest({ ok: false, latency_ms: 0, tools_total: 0, tools_read: 0, tools_write: 0, write_scope: null, version: null, error: errorMessage(e) });
     } finally {
       setTesting(null);
     }
@@ -291,13 +291,16 @@ export function WazuhResult({ r }: { r: WazuhTestResult }) {
           <span>{r.tools_total} tools</span>
           <span>{r.tools_read} read</span>
           <span>{r.tools_write} write</span>
-          <span className={r.write_scope ? "text-success" : "text-warn"}>{r.write_scope ? "wazuh:write granted" : "read-only key"}</span>
+          <span className={r.write_scope ? "text-success" : "text-warn"}>{r.write_scope ? "wazuh:write granted" : r.write_scope === false ? "read-only key" : "write scope unknown"}</span>
         </div>
       ) : (
         <div className="mt-1 break-words text-xs text-muted">{r.error}</div>
       )}
-      {r.ok && !r.write_scope && (
+      {r.ok && r.write_scope === false && (
         <div className="mt-2 text-xs text-warn">Response actions can't execute with a read-only key. Agents can still triage and propose actions.</div>
+      )}
+      {r.ok && r.write_scope == null && (
+        <div className="mt-2 text-xs text-warn">The scope couldn't be read because no API key was sent or its token carries no scopes. Response actions need wazuh:write.</div>
       )}
     </div>
   );

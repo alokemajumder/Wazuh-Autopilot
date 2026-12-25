@@ -17,12 +17,12 @@ Wazuh Autopilot is a single platform (FastAPI backend, Strands agent swarm, web 
 1. **Agents never hold state-changing Wazuh tools.** Every `wazuh_*` tool except the `wazuh_check_*` verification tools is filtered out of the agents' MCP client, and a pre-tool hook (`ApprovalGate`) cancels any such call as a second layer. Agents call `propose_action`; only the platform executor calls MCP action tools.
 2. **Autonomy policy.** `observe`, `recommend` (human approves and executes), `supervised` (human approves, platform executes) or `autonomous` (eligible actions only). Per-action rules set confidence floors, hourly budgets and pinned modes; each agent has an autonomy cap; critical-risk actions always need a human. Uncertain policy state resolves to the more restrictive outcome. See [docs/AUTONOMY_AND_APPROVALS.md](docs/AUTONOMY_AND_APPROVALS.md).
 3. **Protected targets.** IPs/CIDRs, hosts, users and agent IDs on the protected list are refused outright, for humans and agents alike.
-4. **Separation of duties.** Optional two-person rule: the approver can't also execute. Every executed action is checked with the matching `wazuh_check_*` tool (which infers state from active-response alerts and inventory) and can be rolled back where Wazuh supports it.
+4. **Separation of duties.** Optional two-person rule: the approver can't also execute, so an approved action waits for a second person. Every executed action is checked with the matching `wazuh_check_*` tool (which infers state from active-response alerts and inventory) and can be rolled back where Wazuh supports it.
 5. **RBAC.** Administrator, SOC Manager, Incident Responder, SOC Analyst and Auditor roles, with permissions checked server-side on every endpoint. Scoped API tokens (`apk_…`) are stored hashed.
 6. **Audit log.** Logins, failed logins, policy and settings changes, proposals, refusals, approvals, executions, verifications and rollbacks are all recorded with actor and IP.
 7. **Secrets.** API keys and webhook tokens are masked in API responses and never written to logs. Passwords use PBKDF2-SHA256.
 8. **Signed releases.** PyPI files are uploaded by `.github/workflows/publish.yml` through trusted publishing, with no stored token, and carry PyPI attestations that tie each file to that workflow and this repository. PyPI shows them under "Verified details". The raw provenance for each file is at `https://pypi.org/integrity/wazuh-autopilot/<version>/<file name>/provenance`.
-9. **Deployment defaults.** Non-root container user; the UI/API (8480) binds to `127.0.0.1` by default; `?token=` query credentials are redacted from access logs; alert content is treated as untrusted and wrapped as data in agent prompts (OWASP LLM01).
+9. **Deployment defaults.** Non-root container user; the UI/API (8480) binds to `127.0.0.1` by default; credentials are taken from the `Authorization` header only, never the URL, and the event stream's short-lived ticket is redacted from access logs; a Content-Security-Policy restricts the console to its own origin; failed sign-ins are throttled; alert content is treated as untrusted and wrapped as data in agent prompts (OWASP LLM01).
 
 ## Reporting a Vulnerability
 
@@ -65,7 +65,7 @@ Never commit secrets. Put them in `.env` (not committed) or inject them from a s
 
 ## Security Updates
 
-Security updates are released as patch versions (e.g., 2.0.1, 2.0.2).
+Security updates are released as patch versions (e.g., 3.3.1, 3.3.2).
 
 Subscribe to releases to receive notifications:
 - Watch this repository with "Releases only"

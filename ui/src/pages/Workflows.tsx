@@ -45,7 +45,7 @@ export default function Workflows() {
                     <div className="mt-2 flex gap-3 text-[11px] text-subtle">
                       <span>{w.trigger.type}</span>
                       <span>{w.runs_7d} runs/7d</span>
-                      <span>{fmtPct(w.success_rate, 0, true)} success</span>
+                      <span>{w.success_rate === null ? "no finished runs" : `${fmtPct(w.success_rate, 0, true)} success`}</span>
                     </div>
                   </button>
                 ))}
@@ -106,6 +106,7 @@ function WorkflowDetail({ wf }: { wf: Workflow }) {
                 { value: "alert", label: "On new alert" },
                 { value: "schedule", label: "On schedule" },
                 { value: "manual", label: "Manual only" },
+                { value: "action_executed", label: "After an action executes" },
               ]}
             />
           </Field>
@@ -161,7 +162,7 @@ function RunModal({ wf, open, onClose }: { wf: Workflow; open: boolean; onClose:
   const navigate = useNavigate();
   const sample =
     wf.trigger.type === "alert"
-      ? { alert_id: "", note: "Leave alert_id empty to let the entry agent pull the latest high-severity alerts from Wazuh." }
+      ? { alert_id: "", note: "" }
       : wf.trigger.type === "schedule"
         ? { scope: "all-agents", lookback: "24h" }
         : { case_id: "", instructions: "" };
@@ -206,7 +207,11 @@ function RunModal({ wf, open, onClose }: { wf: Workflow; open: boolean; onClose:
         </>
       }
     >
-      <Field label="Input (JSON)" hint={parsed ? "Passed to the entry agent." : "Invalid JSON object."}>
+      <Field label="Input (JSON)" hint={
+          parsed
+            ? "instructions, note, scope and lookback go to the entry agent as operator input. case_id (INC number or id) attaches the run to that incident; alert_id runs it on that alert."
+            : "Invalid JSON object."
+        }>
         <textarea className={cn("textarea min-h-[180px] font-mono text-[12.5px]", !parsed && "border-danger/50")} value={text} onChange={(e) => setText(e.target.value)} />
       </Field>
     </Modal>

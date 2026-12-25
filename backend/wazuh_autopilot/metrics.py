@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from .db import utcnow
 from .models import Action, AgentDef, Alert, Case, Run, Span
+from .settings_store import get_section
 
 RANGES = {"24h": (timedelta(hours=24), timedelta(hours=1), 24), "7d": (timedelta(days=7), timedelta(days=1), 7),
           "30d": (timedelta(days=30), timedelta(days=1), 30)}
@@ -120,8 +121,15 @@ def dashboard(db: Session, rng: str = "24h") -> dict:
     }
 
 
+def _prices(db: Session) -> tuple[float, float]:
+    """USD per million tokens, as configured in Settings → Models (the same prices run cost uses)."""
+    m = get_section(db, "model")
+    return float(m.get("price_in_per_mtok") or 0), float(m.get("price_out_per_mtok") or 0)
+
+
 def agent_health(db: Session, running_agents: set[str] | None = None) -> dict[str, dict]:
     since = utcnow() - timedelta(hours=24)
+    price_in, price_out = _prices(db)
     rows = db.query(Span.agent_id, Span.kind, Span.status, Span.duration_ms, Span.tokens_in, Span.tokens_out,
                     Span.started_at, Span.error).filter(Span.started_at >= since, Span.agent_id.is_not(None)).all()
     per: dict[str, dict] = defaultdict(lambda: {"runs": 0, "errors": 0, "lat": [], "tokens": 0, "tin": 0, "tout": 0,
@@ -154,7 +162,7 @@ def agent_health(db: Session, running_agents: set[str] | None = None) -> dict[st
         out[agent] = {"status": status, "score": score, "runs_24h": p["runs"], "error_rate": err_rate,
                       "avg_latency_ms": int(sum(lat) / len(lat)), "p95_latency_ms": p95,
                       "tokens_24h": p["tin"] + p["tout"],
-                      "cost_24h_usd": round(p["tin"] / 1e6 * 3 + p["tout"] / 1e6 * 15, 3),
+                      "cost_24h_usd": round(p["tin"] / 1e6 * price_in + p["tout"] / 1e6 * price_out, 3),
                       "last_run_at": p["last"].isoformat() if p["last"] else None, "last_error": p["last_error"],
                       "_status": "running" if running else ("error" if status == "down" else "idle")}
     return out
@@ -186,6 +194,7 @@ def agent_metrics_7d(db: Session, agent_id: str) -> list[dict]:
 def timeseries(db: Session, metric: str, rng: str, agent_id: str | None = None) -> dict:
     buckets, span, step = _buckets(rng)
     start = buckets[0]
+    price_in, price_out = _prices(db)
     q = db.query(Span).filter(Span.started_at >= start)
     if agent_id:
         q = q.filter(Span.agent_id == agent_id)
@@ -205,7 +214,7 @@ def timeseries(db: Session, metric: str, rng: str, agent_id: str | None = None) 
         elif metric == "errors" and s.status == "error":
             v = 1
         elif metric == "cost":
-            v = (s.tokens_in or 0) / 1e6 * 3 + (s.tokens_out or 0) / 1e6 * 15
+            v = (s.tokens_in or 0) / 1e6 * price_in + (s.tokens_out or 0) / 1e6 * price_out
         elif metric == "tool_calls" and s.kind in {"tool", "handoff"}:
             v = 1
         else:

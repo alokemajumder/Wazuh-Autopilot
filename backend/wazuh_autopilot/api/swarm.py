@@ -1,3 +1,5 @@
+import re
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -5,9 +7,10 @@ from sqlalchemy.orm import Session
 from ..audit import audit_user
 from ..db import get_db
 from ..evals import start_eval
+from ..ingest import SEVERITY_ORDER
 from ..metrics import agent_health, agent_metrics_7d
-from ..models import (AgentDef, Case, EvalRun, EvalSuite, Finding, PlaygroundSession, Run, SkillOverride, Span,
-                      Workflow)
+from ..models import (AgentDef, Alert, Case, EvalRun, EvalSuite, Finding, PlaygroundSession, Run, SkillOverride,
+                      Span, Workflow)
 from ..orchestrator import orchestrator
 from ..security import Principal, require
 from ..serializers import agent_out, iso, run_out, run_summary
@@ -98,7 +101,10 @@ def update_agent(agent_id: str, body: AgentPatch, principal: Principal = Depends
     for field in ("enabled", "tools", "temperature", "max_tokens", "system_prompt_extra"):
         if field in data:
             setattr(a, field, data[field])
-    audit_user(db, principal, "agent.updated", agent_id, {k: v for k, v in data.items() if k != "system_prompt_extra"})
+    logged = {k: v for k, v in data.items() if k != "system_prompt_extra"}
+    if isinstance(logged.get("model_override"), dict) and logged["model_override"].get("api_key"):
+        logged["model_override"] = {**logged["model_override"], "api_key": "••••"}  # never a key in the audit log
+    audit_user(db, principal, "agent.updated", agent_id, logged)
     db.commit()
     return get_agent(agent_id, principal, db)
 
@@ -283,6 +289,17 @@ def update_workflow(wf_id: str, body: WorkflowPatch, principal: Principal = Depe
     data = body.model_dump(exclude_unset=True)
     if "mode" in data and data["mode"] not in {"swarm", "graph"}:
         raise HTTPException(400, "mode must be swarm or graph")
+    if data.get("trigger") is not None:
+        trig = data["trigger"]
+        kind = trig.get("type")
+        if kind not in {"alert", "schedule", "manual", "action_executed"}:
+            raise HTTPException(422, "trigger.type must be alert, schedule, manual or action_executed")
+        if kind == "schedule":
+            fields = str(trig.get("cron") or "").split()
+            if len(fields) != 5 or not all(re.fullmatch(r"[\d*/,\-]+", f) for f in fields):
+                raise HTTPException(422, "trigger.cron must be a five-field cron expression")
+        if kind == "alert" and trig.get("severity_min", "low") not in SEVERITY_ORDER:
+            raise HTTPException(422, f"trigger.severity_min must be one of {', '.join(SEVERITY_ORDER)}")
     if "steps" in data:
         known = {a for (a,) in db.query(AgentDef.id).all()}
         for s in data["steps"]:
@@ -306,9 +323,30 @@ def run_workflow(wf_id: str, body: WorkflowRunIn = WorkflowRunIn(), principal: P
     wf = db.get(Workflow, wf_id) or not_found("workflow")
     if not wf.enabled:
         raise HTTPException(409, "workflow is disabled")
+    # Optional operator input: case_id attaches the run to an incident, alert_id hands the entry agent that
+    # alert; instructions / note / scope / lookback are passed to it as text (orchestrator._task_text).
+    payload = dict(body.input or {})
+    case = None
+    ref = str(payload.get("case_id") or "").strip()
+    if ref:
+        m = re.fullmatch(r"(?i)INC-?(\d+)", ref)
+        case = db.query(Case).filter_by(number=int(m.group(1))).first() if m else db.get(Case, ref)
+        if not case:
+            raise HTTPException(404, f"case {ref} not found")
+    alert_ids = []
+    ref = str(payload.get("alert_id") or "").strip()
+    if ref:
+        alert = db.get(Alert, ref) or db.query(Alert).filter_by(wazuh_id=ref).first()
+        if not alert:
+            raise HTTPException(404, f"alert {ref} not found")
+        payload["alerts"] = [alert.raw]
+        alert_ids = [alert.id]
+        if case is None and alert.case_id:
+            case = db.get(Case, alert.case_id)
     audit_user(db, principal, "workflow.run", wf_id)
     db.commit()
-    return orchestrator.start_run(wf_id, body.input, trigger="manual", dry_run=body.dry_run)
+    return orchestrator.start_run(wf_id, payload, trigger="manual", case_id=case.id if case else None,
+                                  alert_ids=alert_ids, dry_run=body.dry_run)
 
 
 # -- runs -------------------------------------------------------------------------------
@@ -356,6 +394,9 @@ def replay_run(run_id: str, principal: Principal = Depends(require("runs:debug")
     audit_user(db, principal, "run.replayed", run_id)
     db.commit()
     if r.workflow_id:
+        wf = db.get(Workflow, r.workflow_id) or not_found("workflow")
+        if not wf.enabled:
+            raise HTTPException(409, "workflow is disabled")
         return orchestrator.start_run(r.workflow_id, r.input or {}, trigger="manual", case_id=r.case_id, dry_run=r.dry_run)
     inp = r.input or {}
     if inp.get("agent_id"):
@@ -412,6 +453,8 @@ def _flatten_messages(messages: list) -> list[dict]:
 @router.get("/playground/sessions/{sid}")
 def get_session(sid: str, principal: Principal = Depends(require("playground:use")), db: Session = Depends(get_db)):
     s = db.get(PlaygroundSession, sid) or not_found("session")
+    if s.user_id != principal.id:
+        raise HTTPException(403, "not your session")
     return {"session_id": s.id, "agent_id": s.agent_id, "dry_run": s.dry_run, "messages": _flatten_messages(s.messages)}
 
 

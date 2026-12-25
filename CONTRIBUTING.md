@@ -39,7 +39,7 @@ When reporting bugs, please include:
 
 4. **Test your changes**
    ```bash
-   cd backend && pytest -q      # backend suite (82 tests)
+   cd backend && pytest -q      # backend suite (118 tests)
    cd ../ui && npm run build    # type-checks and builds the UI
    ```
 

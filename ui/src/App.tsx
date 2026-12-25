@@ -5,7 +5,7 @@ import { useAuth } from "@/lib/auth";
 import { EventsProvider } from "@/lib/events";
 import { useSetupStatus } from "@/api/hooks";
 import { Layout } from "@/components/Layout";
-import { EmptyState, Spinner } from "@/components/ui";
+import { EmptyState, ErrorState, Spinner } from "@/components/ui";
 
 const Login = lazy(() => import("@/pages/Login"));
 const Setup = lazy(() => import("@/pages/Setup"));
@@ -56,9 +56,15 @@ function Gate({ perm, children }: { perm?: string; children: ReactNode }) {
 }
 
 function Protected() {
-  const { token, user, loading } = useAuth();
+  const { token, user, loading, error, retry } = useAuth();
   const loc = useLocation();
   if (!token) return <Navigate to="/login" replace state={{ from: loc.pathname + loc.search }} />;
+  if (!user && error && !loading)
+    return (
+      <div className="flex h-full items-center justify-center bg-bg">
+        <ErrorState error={error} onRetry={retry} />
+      </div>
+    );
   if (loading || !user) return <FullSpinner />;
   return (
     <EventsProvider token={token}>

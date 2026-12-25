@@ -48,7 +48,7 @@ AGENTS = [
         "standards": ["mitre-attack", "nist-csf-2", "nist-800-61r3"],
         "tools": CASE_READ + CASE_WRITE + ["get_wazuh_alerts", "search_security_events", "analyze_alert_patterns",
                                            "get_alerts_aggregated", "get_wazuh_alert_summary", "get_wazuh_rules_summary",
-                                           "get_wazuh_agents"],
+                                           "get_wazuh_agents", "get_entity_timeline", "get_attack_chains"],
         "handoffs": ["investigation", "threat-intel"],
     },
     {
@@ -64,7 +64,8 @@ AGENTS = [
                                                     "get_alerts_aggregated", "get_agent_processes", "get_agent_ports",
                                                     "get_agent_packages", "get_agent_configuration", "check_agent_health", "get_wazuh_agents",
                                                     "get_wazuh_running_agents", "get_wazuh_vulnerabilities",
-                                                    "get_sca_policy_checks", "get_wazuh_rules_summary"],
+                                                    "get_sca_policy_checks", "get_wazuh_rules_summary",
+                                                    "get_entity_timeline", "get_attack_chains"],
         "handoffs": ["threat-intel", "response-planner"],
     },
     {
@@ -76,7 +77,8 @@ AGENTS = [
         "skills": ["ioc-enrichment", "threat-actor-attribution", "prompt-injection-defense", "wazuh-mcp-querying", "wazuh-malware-detection"],
         "standards": ["mitre-attack", "nist-csf-2"],
         "tools": CASE_READ + CASE_WRITE + ["check_ioc_reputation", "analyze_security_threat", "search_external_context",
-                                           "get_wazuh_alerts", "search_security_events", "get_top_security_threats"],
+                                           "get_wazuh_alerts", "search_security_events", "get_top_security_threats",
+                                           "get_entity_timeline", "lookup_threat_intel"],
         "handoffs": ["response-planner", "detection-engineer"],
     },
     {
@@ -91,7 +93,8 @@ AGENTS = [
                                            "analyze_alert_patterns", "get_alerts_aggregated",
                                            "get_wazuh_agents", "get_wazuh_running_agents", "get_agent_processes",
                                            "get_agent_ports", "get_top_security_threats", "get_wazuh_rules_summary",
-                                           "get_sca_policy_checks", "check_ioc_reputation"],
+                                           "get_sca_policy_checks", "check_ioc_reputation", "get_entity_timeline",
+                                           "get_attack_chains"],
         "handoffs": ["detection-engineer", "triage"],
     },
     {
@@ -105,7 +108,8 @@ AGENTS = [
         "tools": CASE_READ + CASE_WRITE + ["save_report", "create_case", "get_wazuh_vulnerabilities",
                                            "get_wazuh_critical_vulnerabilities", "get_wazuh_vulnerability_summary", "get_wazuh_agents", "get_sca_policy_checks",
                                            "get_wazuh_alerts", "search_security_events", "get_agent_ports",
-                                           "get_agent_packages", "perform_risk_assessment", "search_external_context"],
+                                           "get_agent_packages", "perform_risk_assessment", "search_external_context",
+                                           "get_vulnerability_priorities", "check_vulnerability_pipeline"],
         "handoffs": ["reporting", "response-planner"],
     },
     {
@@ -176,7 +180,8 @@ AGENTS = [
         "tools": CASE_READ + PLATFORM_HEALTH + ["add_finding", "create_case", "save_report", "get_wazuh_agents",
                                                 "get_wazuh_running_agents", "check_agent_health",
                                                 "get_agent_configuration", "get_wazuh_rules_summary",
-                                                "get_wazuh_alerts"],
+                                                "get_wazuh_alerts", "check_index_schema",
+                                                "check_vulnerability_pipeline"],
         "handoffs": ["reporting"],
     },
     {

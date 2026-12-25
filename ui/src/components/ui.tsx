@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, ChevronsUpDown, Inbox, Loader2, TriangleAlert, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, Inbox, Loader2, TriangleAlert, X } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { errorMessage } from "@/api/client";
 
@@ -549,14 +549,67 @@ export function DataTable<R>({
   );
 }
 
+/** Prev/Next pager for server-paged lists ({items,total} with limit/offset). */
+export function Pager({ total, limit, offset, onChange }: { total: number; limit: number; offset: number; onChange: (offset: number) => void }) {
+  // rows can disappear under a deep page (filters, retention); fall back to the last page that exists
+  useEffect(() => {
+    if (offset > 0 && offset >= total) onChange(Math.max(0, Math.floor((total - 1) / limit) * limit));
+  }, [total, limit, offset, onChange]);
+  if (total <= 0) return null;
+  const from = Math.min(offset + 1, total);
+  const to = Math.min(offset + limit, total);
+  return (
+    <div className="flex items-center justify-end gap-2 border-t border-line px-3 py-2 text-xs text-muted">
+      <span>
+        {from.toLocaleString()}–{to.toLocaleString()} of {total.toLocaleString()}
+      </span>
+      <button className="btn-secondary btn-sm" disabled={offset <= 0} onClick={() => onChange(Math.max(0, offset - limit))} aria-label="Previous page">
+        <ChevronLeft className="h-3.5 w-3.5" /> Prev
+      </button>
+      <button className="btn-secondary btn-sm" disabled={to >= total} onClick={() => onChange(offset + limit)} aria-label="Next page">
+        Next <ChevronRight className="h-3.5 w-3.5" />
+      </button>
+    </div>
+  );
+}
+
+/** Rows per page for the paged lists. */
+export const PAGE_SIZE = 50;
+
 // ---------------------------------------------------------------------------
 // Content renderers
 // ---------------------------------------------------------------------------
+function sameOrigin(src: string): boolean {
+  try {
+    return new URL(src, window.location.href).origin === window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
+/** Only images served by this origin load. The markdown shown here is written by agents from alert data, so a
+ *  remote image would let injected text make the analyst's browser call out. Those render as a link instead. */
+const MARKDOWN_COMPONENTS: Components = {
+  img: ({ src, alt, title }) => {
+    const url = typeof src === "string" ? src : "";
+    if (url && sameOrigin(url)) return <img src={url} alt={alt ?? ""} title={title} />;
+    if (!url) return <>{alt}</>;
+    return (
+      <a href={url} target="_blank" rel="noopener noreferrer" title="Remote image, not loaded">
+        {alt || url}
+      </a>
+    );
+  },
+};
+
 export function Markdown({ children, className }: { children: string | null | undefined; className?: string }) {
-  if (!children) return <p className="text-sm text-muted">No content.</p>;
+  // anything but text (a tool-call input object, say) would render blank or throw inside react-markdown
+  if (!children || typeof children !== "string") return <p className="text-sm text-muted">No content.</p>;
   return (
     <div className={cn("markdown", className)}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]}>{children}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={MARKDOWN_COMPONENTS}>
+        {children}
+      </ReactMarkdown>
     </div>
   );
 }

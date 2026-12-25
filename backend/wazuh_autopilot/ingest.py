@@ -1,6 +1,5 @@
 """Alert ingestion (webhook + MCP polling), deterministic case grouping and workflow triggering."""
 
-import json
 import logging
 from datetime import datetime, timedelta, timezone
 
@@ -13,7 +12,7 @@ from .db import session_scope, utcnow
 from .events import bus
 from .models import Alert, Case, Run, TimelineEvent, Workflow
 from .serializers import alert_out, case_out
-from .settings_store import get_section
+from .settings_store import get_section, set_section
 
 log = logging.getLogger(__name__)
 
@@ -56,7 +55,10 @@ def normalize(raw: dict) -> dict:
     for i, tid in enumerate(ids):
         mitre.append({"technique_id": tid, "name": techniques[i] if i < len(techniques) else "",
                       "tactic": tactics[i] if i < len(tactics) else (tactics[0] if tactics else "")})
-    level = int(rule.get("level") or 0)
+    try:
+        level = int(rule.get("level") or 0)
+    except (TypeError, ValueError):  # one malformed alert must not roll back the whole batch
+        level = 0
     loc = geo.get("location") or {}
     wazuh_id = str(raw.get("id") or raw.get("_id") or f"{raw.get('timestamp')}-{rule.get('id')}-{agent.get('id')}")
     return {
@@ -158,26 +160,19 @@ def ingest(raws: list[dict], source: str = "webhook") -> dict:
     return {"accepted": accepted, "case_ids": case_ids}
 
 
-def _extract_alerts(text: str) -> list[dict]:
-    try:
-        data = json.loads(text)
-    except ValueError:
-        start = text.find("{")
-        if start < 0:
-            return []
-        try:
-            data = json.loads(text[start:])
-        except ValueError:
-            return []
+def _extract_alerts(text: str) -> tuple[list[dict], str | None]:
+    """Alerts in a get_wazuh_alerts result, and why the result is partial (None when it is complete)."""
+    from .swarm.mcp import parse_result
+    data, partial = parse_result(text)
     if isinstance(data, list):
-        return [a for a in data if isinstance(a, dict)]
+        return [a for a in data if isinstance(a, dict)], partial
     for path in (("alerts",), ("data", "affected_items"), ("data", "alerts"), ("hits", "hits"), ("items",)):
         cur = data
         for p in path:
             cur = cur.get(p) if isinstance(cur, dict) else None
         if isinstance(cur, list):
-            return [a.get("_source", a) if isinstance(a, dict) else a for a in cur]
-    return []
+            return [a.get("_source", a) if isinstance(a, dict) else a for a in cur], partial
+    return [], partial
 
 
 class Poller:
@@ -193,19 +188,22 @@ class Poller:
         self.last_count = 0
         self._cursor: datetime | None = None
 
-    def _fetch(self, wazuh, settings: dict, since: datetime) -> tuple[list[dict], bool]:
-        """All alerts newer than `since`, oldest page last. Second value is False when MAX_PAGES was hit."""
+    def _fetch(self, wazuh, settings: dict, since: datetime) -> tuple[list[dict], bool, str | None]:
+        """All alerts newer than `since`, oldest page last. Second value is False when MAX_PAGES was hit; the third
+        says why a page was partial (Wazuh MCP Server 5.3+ completeness notice), or None."""
         from .swarm.mcp import result_text
         out: list[dict] = []
         end: datetime | None = None
+        partial: str | None = None
         for _ in range(self.MAX_PAGES):
             args = {"limit": self.PAGE, "compact": False, "timestamp_start": since.strftime("%Y-%m-%dT%H:%M:%SZ")}
             if end is not None:
                 args["timestamp_end"] = end.strftime("%Y-%m-%dT%H:%M:%SZ")
-            page = _extract_alerts(result_text(wazuh.execute(settings, "get_wazuh_alerts", args)))
+            page, why = _extract_alerts(result_text(wazuh.execute(settings, "get_wazuh_alerts", args)))
+            partial = partial or why
             out.extend(page)
             if len(page) < self.PAGE:
-                return out, True
+                return out, True, partial
             oldest = min(_parse_ts(a.get("timestamp")) for a in page)
             # Bounds have second granularity, so end the next page just after the oldest alert's second. That
             # re-reads part of this page (ingest drops duplicates by wazuh_id) but can't skip the rest of that second.
@@ -213,9 +211,9 @@ class Poller:
             if end is not None and nxt >= end:
                 nxt = end - timedelta(seconds=1)  # a full page inside one second; move on rather than loop
             if nxt <= since:
-                return out, True
+                return out, True, partial
             end = nxt
-        return out, False
+        return out, False, partial
 
     def poll_once(self) -> int:
         from .swarm.mcp import wazuh
@@ -224,18 +222,29 @@ class Poller:
             wazuh_settings = get_section(db, "wazuh")
         if cfg.get("mode") not in {"poll", "both"} or not wazuh.configured(wazuh_settings):
             return 0
+        if self._cursor is None:
+            self._cursor = self._load_cursor()  # survive a restart: read on from where the last process stopped
         since = self._cursor or (utcnow() - timedelta(minutes=15))
+        before = self._cursor
         try:
-            alerts, complete = self._fetch(wazuh, wazuh_settings, since)
+            alerts, complete, partial = self._fetch(wazuh, wazuh_settings, since)
             alerts.sort(key=lambda a: _parse_ts(a.get("timestamp")))  # ingest oldest first
             result = ingest(alerts, source="poll")
-            if alerts:
+            if partial:
+                # Some alerts in this window were not returned. Ingest what came back (duplicates are dropped by
+                # alert ID) and keep the cursor, so the window is read again once the server can answer in full.
+                self._cursor = since
+            elif alerts:
                 newest = max(_parse_ts(a.get("timestamp")) for a in alerts)
                 self._cursor = max(since, newest - timedelta(seconds=1))
             self.last_count = result["accepted"]
-            self.last_error = None if complete else (
-                f"alert backlog exceeded {self.PAGE * self.MAX_PAGES} alerts in one poll; older alerts were skipped")
-            if not complete:
+            self.last_error = None
+            if partial:
+                self.last_error = f"Wazuh MCP returned incomplete alerts ({partial}); this window will be read again"
+            elif not complete:
+                self.last_error = (
+                    f"alert backlog exceeded {self.PAGE * self.MAX_PAGES} alerts in one poll; older alerts were skipped")
+            if self.last_error:
                 log.warning(self.last_error)
             return result["accepted"]
         except Exception as e:
@@ -244,6 +253,30 @@ class Poller:
             return 0
         finally:
             self.last_poll_at = utcnow()
+            if self._cursor is not None and self._cursor != before:
+                self._save_cursor()
+
+    # The cursor lives in the settings table so a restart resumes where polling stopped, instead of looking back
+    # 15 minutes and losing whatever arrived during a longer outage. Capped: a week-old cursor is not replayed.
+    MAX_RESUME = timedelta(hours=24)
+
+    def _load_cursor(self) -> datetime | None:
+        try:
+            with session_scope() as db:
+                raw = get_section(db, "poller_state").get("cursor")
+            cursor = _parse_ts(raw) if raw else None
+        except Exception:
+            return None
+        if cursor is None:
+            return None
+        return max(cursor, utcnow() - self.MAX_RESUME)
+
+    def _save_cursor(self) -> None:
+        try:
+            with session_scope() as db:
+                set_section(db, "poller_state", {"cursor": self._cursor.isoformat()})
+        except Exception:
+            log.exception("could not save the poll cursor")
 
 
 poller = Poller()
@@ -252,7 +285,7 @@ poller = Poller()
 def cron_matches(expr: str, dt: datetime) -> bool:
     """Minimal 5-field cron matcher (minute hour day month weekday; supports *, */n, a-b, a,b)."""
     try:
-        fields = expr.split()
+        fields = str(expr).split()
         if len(fields) != 5:
             return False
         values = [dt.minute, dt.hour, dt.day, dt.month, (dt.weekday() + 1) % 7]
@@ -273,5 +306,5 @@ def cron_matches(expr: str, dt: datetime) -> bool:
             if not ok:
                 return False
         return True
-    except ValueError:
+    except (ValueError, ZeroDivisionError):  # "*/0" and the like: an invalid expression never matches
         return False

@@ -168,7 +168,13 @@ function Results({ run }: { run: EvalRun }) {
     <Card>
       <CardHeader title="Latest results" subtitle={`Started ${relTime(run.started_at)}`} />
       <div className="scrollbar-thin overflow-x-auto p-2">
-        {!run.results.length && <p className="p-6 text-center text-sm text-muted">{run.status === "running" ? "Running…" : "No results."}</p>}
+        {!run.results.length && <p className="p-6 text-center text-sm text-muted">{run.status === "running" || run.status === "queued" ? "Running…" : run.error ? "The run failed before producing results." : "No results."}</p>}
+        {run.error && (
+          <div className="m-2 rounded-lg border border-danger/30 bg-danger/5 p-3">
+            <div className="text-xs text-danger">Eval run failed</div>
+            <pre className="mt-1 whitespace-pre-wrap break-words font-mono text-xs text-fg/80">{run.error}</pre>
+          </div>
+        )}
         {run.results.length > 0 && (
           <table className="w-full min-w-[640px]">
             <thead>

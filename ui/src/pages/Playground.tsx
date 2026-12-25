@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { Bot, ExternalLink, FlaskConical, Loader2, RotateCcw, Send, TerminalSquare, User as UserIcon, Wrench } from "lucide-react";
 import { useAgents } from "@/api/hooks";
 import { api, errorMessage } from "@/api/client";
-import type { PlaygroundMessage, PlaygroundSession, SseEvent } from "@/api/types";
+import type { PlaygroundMessage, PlaygroundSession, Run, SseEvent } from "@/api/types";
 import { Card, EmptyState, JsonView, Markdown, PageHeader, Select, Toggle } from "@/components/ui";
 import { AgentAvatar } from "@/components/icons";
 import { useEvents } from "@/lib/events";
@@ -32,6 +32,17 @@ export default function Playground() {
   const [input, setInput] = useState("");
   const endRef = useRef<HTMLDivElement>(null);
   const runRef = useRef<string | null>(null);
+  const finishedRef = useRef<string | null>(null);
+
+  // A run ends once, but both the event stream and the poll below can report it.
+  const finish = (rid: string, status: string, out: string | null | undefined, error: unknown) => {
+    if (finishedRef.current === rid) return;
+    finishedRef.current = rid;
+    const text =
+      out || (status === "failed" ? `Run failed: ${error ? String(error) : "unknown error"}` : status === "cancelled" ? "Run cancelled." : "(no output)");
+    setMessages((m) => [...m, { role: "assistant", content: text, ts: new Date().toISOString() }]);
+    setBusy(false);
+  };
 
   useEffect(() => {
     if (!agentId && agents.data?.length) setAgentId(agents.data.find((a) => a.category === "command")?.id ?? agents.data[0].id);
@@ -44,15 +55,16 @@ export default function Playground() {
   useEffect(
     () =>
       subscribe((e) => {
-        const rid = typeof e.data.run_id === "string" ? e.data.run_id : null;
+        // run.step carries run_id; run.finished is the run summary, whose id is the run
+        const raw = e.type === "run.finished" ? (e.data.run_id ?? e.data.id) : e.data.run_id;
+        const rid = typeof raw === "string" ? raw : null;
         if (!rid || rid !== runRef.current) return;
         if (e.type === "run.step") setSteps((s) => [...s, e]);
         if (e.type === "run.finished") {
           const out = typeof e.data.output_md === "string" ? e.data.output_md : "";
           const status = typeof e.data.status === "string" ? e.data.status : "completed";
-          setMessages((m) => [...m, { role: "assistant", content: out || (status === "failed" ? `Run failed: ${String(e.data.error ?? "unknown error")}` : "(no output)"), ts: new Date().toISOString() }]);
           setSteps((s) => [...s, e]);
-          setBusy(false);
+          finish(rid, status, out, e.data.error);
         }
       }),
     [subscribe],
@@ -60,14 +72,23 @@ export default function Playground() {
 
   useEffect(() => endRef.current?.scrollIntoView({ behavior: "smooth" }), [messages, busy]);
 
-  // Fallback if SSE is unavailable: poll the session while busy.
+  // Fallback if SSE is unavailable or the finish event was missed: poll while busy. The run's own status is
+  // what ends the wait, so a failed or cancelled run (which adds no assistant message) can't spin forever.
   useEffect(() => {
-    if (!busy || !session) return;
+    if (!busy || !session || !runId) return;
     const t = window.setInterval(async () => {
+      try {
+        const r = await api.get<Run>(`/runs/${runId}`);
+        if (r.status === "completed" || r.status === "failed" || r.status === "cancelled") finish(r.id, r.status, r.output_md, r.error);
+        return;
+      } catch {
+        /* no runs:read, or a blip: fall back to the session transcript */
+      }
       try {
         const s = await api.get<PlaygroundSession>(`/playground/sessions/${session}`);
         const last = s.messages[s.messages.length - 1];
-        if (last && last.role === "assistant" && s.messages.length > messages.length) {
+        if (last && last.role === "assistant" && s.messages.length > messages.length && finishedRef.current !== runId) {
+          finishedRef.current = runId;
           setMessages(s.messages);
           setBusy(false);
         }
@@ -76,7 +97,8 @@ export default function Playground() {
       }
     }, 4000);
     return () => clearInterval(t);
-  }, [busy, session, messages.length]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [busy, session, runId, messages.length]);
 
   const reset = () => {
     setSession(null);
@@ -165,7 +187,7 @@ export default function Playground() {
                   {m.role === "user" ? <UserIcon className="h-3.5 w-3.5 text-muted" /> : m.role === "tool" ? <Wrench className="h-3.5 w-3.5" /> : <Bot className="h-3.5 w-3.5" />}
                 </span>
                 <div className={cn("max-w-[85%] rounded-xl border px-4 py-3", m.role === "user" ? "border-line bg-card2" : "border-line bg-deep/40")}>
-                  {m.role === "user" ? <p className="whitespace-pre-wrap text-sm">{m.content}</p> : <Markdown>{m.content}</Markdown>}
+                  <MessageBody m={m} />
                 </div>
               </div>
             ))}
@@ -217,6 +239,20 @@ export default function Playground() {
       </div>
     </div>
   );
+}
+
+/** A tool call's content is its input object and a tool result is raw output: both go in a code block. Only text reaches Markdown. */
+function MessageBody({ m }: { m: PlaygroundMessage }) {
+  const text = typeof m.content === "string" ? m.content : JSON.stringify(m.content ?? {}, null, 2);
+  if (m.role === "user") return <p className="whitespace-pre-wrap text-sm">{text}</p>;
+  if (m.role === "tool" || typeof m.content !== "string")
+    return (
+      <div className="min-w-0">
+        {m.tool_name && <div className="mb-1 font-mono text-[11px] text-muted">{m.tool_name}</div>}
+        <pre className="scrollbar-thin max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono text-[11.5px] leading-relaxed text-fg/85">{text}</pre>
+      </div>
+    );
+  return <Markdown>{text}</Markdown>;
 }
 
 function StepRow({ e }: { e: SseEvent }) {

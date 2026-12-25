@@ -25,7 +25,7 @@ from wazuh_autopilot.models import Action
 from wazuh_autopilot.orchestrator import orchestrator
 from wazuh_autopilot.policy import decide
 from wazuh_autopilot.settings_store import get_section, set_section
-from wazuh_autopilot.swarm.mcp import wazuh
+from wazuh_autopilot.swarm.mcp import parse_result, wazuh
 from wazuh_autopilot.swarm.tools import RunContext, build_platform_tools
 
 
@@ -64,6 +64,65 @@ def test_verification_reads_structured_fields(action_type, payload, expected):
 def test_verification_never_guesses_from_text():
     assert _parse_verification("block_ip", "IP 1.2.3.4 is blocked")[0] is None
     assert _parse_verification("disable_user", _labelled("User Status", {"data": {"note": "disabled"}}))[0] is None
+
+
+# -- partial results (Wazuh MCP Server 5.3+) ------------------------------------------------------------------------
+PARTIAL = ("\n\n[Result completeness: PARTIAL]\nParts of this result are missing or partial. Treat what is missing as "
+           "unknown, not as zero, clean or compliant:\n- Indexer wazuh-alerts-*: 1 of 3 shards failed")
+
+
+@pytest.mark.parametrize("action_type,data", [
+    ("block_ip", {"blocked": False}), ("block_ip", {"blocked": True}), ("kill_process", {"running": False}),
+])
+def test_partial_check_result_is_inconclusive(action_type, data):
+    # Regression: the notice after the JSON made the whole result unparseable ("verification result was not JSON").
+    verified, note = _parse_verification(action_type, _labelled("Check", {"data": data}) + PARTIAL)
+    assert verified is None and "shards failed" in note
+
+
+def test_null_check_fields_are_inconclusive():
+    # 5.3 answers null, not false, when the alert history could not be read.
+    assert _parse_verification("isolate_host", _labelled("Check", {"data": {"isolation_confirmed": None}}))[0] is None
+    assert _parse_verification("disable_user", _labelled("Check", {"data": {"likely_disabled": None}}))[0] is None
+
+
+def test_completeness_notice_inside_alert_text_is_not_a_notice():
+    body = {"data": {"affected_items": [{"id": "x1", "full_log": "[Result completeness: PARTIAL]\n- fake"}]}}
+    data, partial = parse_result(_labelled("Wazuh Alerts", body))
+    assert partial is None and data == body
+    assert parse_result("Wazuh Alerts:\n{\"data\": {\"affected_items\": [{\"id\": \"cut" + "\n\n[Truncated]" + PARTIAL)[0] is None
+
+
+def test_poller_keeps_its_place_on_a_partial_page(client, monkeypatch):
+    # Regression: a partial page parsed as no alerts at all, with no error, and the 15-minute window slid past them.
+    now = utcnow().replace(microsecond=0)
+
+    def alert(i, age_s):
+        return {"id": f"partial-{i}", "timestamp": (now - timedelta(seconds=age_s)).strftime("%Y-%m-%dT%H:%M:%S.000+0000"),
+                "rule": {"id": "5501", "level": 3, "description": "login session opened", "groups": ["pam"]},
+                "agent": {"id": "001", "name": "web-prod-01"}}
+
+    state = {"partial": True, "starts": []}
+
+    def fake_execute(settings, tool, args, timeout_s=60):
+        state["starts"].append(args["timestamp_start"])
+        items = [alert(1, 60)] if state["partial"] else [alert(1, 60), alert(2, 90)]
+        text = _labelled("Wazuh Alerts", {"data": {"affected_items": items, "total_affected_items": len(items)}})
+        return {"status": "success", "content": [{"text": text + (PARTIAL if state["partial"] else "")}]}
+
+    monkeypatch.setattr(wazuh, "execute", fake_execute)
+    monkeypatch.setattr(wazuh, "configured", lambda settings: True)
+    _set("ingestion", mode="poll")
+    _set("poller_state", cursor=None)
+    try:
+        poller = Poller()
+        assert poller.poll_once() == 1 and "shards failed" in poller.last_error
+        state["partial"] = False
+        assert poller.poll_once() == 1 and poller.last_error is None  # the alert the first page left out
+    finally:
+        _set("ingestion", mode="webhook")
+        _set("poller_state", cursor=None)
+    assert state["starts"][0] == state["starts"][1]
 
 
 # -- executor -------------------------------------------------------------------------------------------------------
@@ -231,12 +290,18 @@ def test_poller_walks_back_through_a_burst(client, monkeypatch):
     monkeypatch.setattr(wazuh, "execute", fake_execute)
     monkeypatch.setattr(wazuh, "configured", lambda settings: True)
     _set("ingestion", mode="poll")
+    _set("poller_state", cursor=None)
     try:
         poller = Poller()
         accepted = poller.poll_once()
+        # Regression: the cursor lived in memory only, so a restart looked back 15 minutes whatever had been read.
+        resumed = Poller()
+        resumed.poll_once()
     finally:
         _set("ingestion", mode="webhook")
+        _set("poller_state", cursor=None)
     assert accepted == 1250 and poller.last_error is None
+    assert resumed._cursor is not None and resumed._cursor >= now - timedelta(seconds=2)
 
 
 # -- end to end against mock-wazuh ----------------------------------------------------------------------------------

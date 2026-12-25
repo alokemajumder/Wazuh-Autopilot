@@ -1,6 +1,7 @@
 """Response action catalog: maps platform action types to Wazuh MCP tools.
 
-Tool names and argument names follow alokemajumder/Wazuh-MCP-Server v5.2.x, unchanged through 5.2.4 (also 4.3+).
+Tool names and argument names follow alokemajumder/Wazuh-MCP-Server 5.2.x and 5.3.x: 5.3.0 adds read tools and
+changes none of these (also 4.3+).
 """
 
 ACTIONS = [
@@ -83,10 +84,31 @@ def _pid(value):
     return pid if 1 <= pid <= 999999 else None
 
 
+def norm_agent_id(value) -> str | None:
+    """An agent id the way the MCP server reads it: stripped, and numeric ids padded to three digits
+    ("4", " 004" and "0004" are all agent 004)."""
+    if value is None:
+        return None
+    v = str(value).strip()
+    if v.isascii() and v.isdigit():
+        return str(int(v)).zfill(3)
+    return v or None
+
+
+def _clean(value):
+    """Strings as the MCP server reads them: it strips surrounding whitespace before validating."""
+    return value.strip() if isinstance(value, str) else value
+
+
 def mcp_arguments(action_type: str, target: str, params: dict) -> dict:
-    """Build Wazuh MCP tool arguments for an action (v5.2.x input schemas)."""
-    p = dict(params or {})
-    agent_id = p.get("agent_id")
+    """Build Wazuh MCP tool arguments for an action (v5.2.x / 5.3.x input schemas).
+
+    This is the one place that decides what an action hits. The policy engine evaluates these arguments, not the
+    raw target and params, so it can't approve one address while the executor sends another.
+    """
+    p = {k: _clean(v) for k, v in (params or {}).items()}
+    target = _clean(target)
+    agent_id = norm_agent_id(p.get("agent_id"))
     if action_type == "block_ip":
         args = {"ip_address": p.get("ip_address") or target}
         if agent_id:
@@ -96,7 +118,7 @@ def mcp_arguments(action_type: str, target: str, params: dict) -> dict:
     elif action_type in {"firewall_drop", "host_deny"}:
         args = {"agent_id": agent_id, "src_ip": p.get("src_ip") or p.get("ip_address") or target}
     elif action_type == "isolate_host":
-        args = {"agent_id": agent_id or target}
+        args = {"agent_id": agent_id or norm_agent_id(target)}
     elif action_type == "kill_process":
         args = {"agent_id": agent_id, "process_id": _pid(p.get("process_id") or p.get("pid") or target)}
     elif action_type == "disable_user":
@@ -108,10 +130,22 @@ def mcp_arguments(action_type: str, target: str, params: dict) -> dict:
         if p.get("parameters") or p.get("arguments"):
             args["parameters"] = p.get("parameters") or p.get("arguments")
     elif action_type == "restart_wazuh":
-        args = {"target": agent_id or target or "manager"}
+        args = {"target": agent_id or norm_agent_id(target) or "manager"}
     else:
         raise ValueError(f"unknown action type {action_type}")
     return {k: v for k, v in args.items() if v is not None}
+
+
+def effective_target(action_type: str, target: str, args: dict) -> str:
+    """What the action hits, from the arguments that will be sent. For the actions whose policy checks turn on the
+    target (IP blocks, isolation, account lock) this replaces a target the model stated differently."""
+    if action_type in {"block_ip", "firewall_drop", "host_deny"}:
+        return str(args.get("ip_address") or args.get("src_ip") or target or "")
+    if action_type == "isolate_host":
+        return str(args.get("agent_id") or target or "")
+    if action_type == "disable_user":
+        return str(args.get("username") or target or "")
+    return str(target or "").strip()
 
 
 def missing_arguments(action_type: str, args: dict) -> list[str]:

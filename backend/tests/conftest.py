@@ -60,8 +60,9 @@ def wait_for(fn, timeout=30.0, interval=0.2):
     raise AssertionError("condition not met in time")
 
 
-def grounded_case(src_ip="185.220.101.47", agent_id="001", agent_name="web-prod-01", user="root") -> str:
-    """A case whose Wazuh alert names src_ip / agent_id / user, so actions on them are grounded."""
+def grounded_case(src_ip="185.220.101.47", agent_id="001", agent_name="web-prod-01", user="root", raw=None) -> str:
+    """A case whose Wazuh alert names src_ip / agent_id / user (and whatever `raw` carries), so actions on them
+    are grounded."""
     from wazuh_autopilot.cases import add_case
     from wazuh_autopilot.db import session_scope
     from wazuh_autopilot.models import Alert, Case
@@ -70,5 +71,5 @@ def grounded_case(src_ip="185.220.101.47", agent_id="001", agent_name="web-prod-
         from wazuh_autopilot.db import utcnow
         db.add(Alert(wazuh_id=f"g-{time.time_ns()}", ts=utcnow(), rule_id="5712", rule_level=12, severity="high",
                      rule_description="sshd brute force", agent_id=agent_id, agent_name=agent_name, src_ip=src_ip,
-                     dst_user=user, case_id=case.id, raw={}))
+                     dst_user=user, case_id=case.id, raw=raw or {}))
         return case.id

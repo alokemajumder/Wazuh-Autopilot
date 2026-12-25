@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Columns3, List, Search } from "lucide-react";
 import { useCases } from "@/api/hooks";
 import type { Case, CaseStatus } from "@/api/types";
-import { Async, Card, DataTable, PageBody, PageHeader, Segmented, Select, SeverityBadge, StatusBadge, type Column } from "@/components/ui";
+import { Async, Card, DataTable, PageBody, PageHeader, PAGE_SIZE, Pager, Segmented, Select, SeverityBadge, StatusBadge, type Column } from "@/components/ui";
 import { fmtPct, relTime } from "@/lib/format";
 import { cn } from "@/lib/cn";
 
@@ -16,13 +16,17 @@ export default function Cases() {
   const [view, setView] = useState<"table" | "board">("table");
   const status = sp.get("status") ?? "";
   const severity = sp.get("severity") ?? "";
-  const list = useCases({ q: sp.get("q") ?? undefined, status, severity });
+  // the board shows every open stage side by side, so it takes bigger pages than the table
+  const limit = view === "board" ? 200 : PAGE_SIZE;
+  const offset = Math.max(0, Number(sp.get("offset")) || 0);
+  const list = useCases({ q: sp.get("q") ?? undefined, status, severity, limit, offset });
   const navigate = useNavigate();
 
   const setParam = (k: string, v: string) => {
     const n = new URLSearchParams(sp);
     if (v) n.set(k, v);
     else n.delete(k);
+    if (k !== "offset") n.delete("offset");
     setSp(n, { replace: true });
   };
 
@@ -68,7 +72,10 @@ export default function Cases() {
         right={
           <Segmented
             value={view}
-            onChange={setView}
+            onChange={(v) => {
+              setView(v);
+              setParam("offset", "");
+            }}
             options={[
               { value: "table", label: <List className="h-4 w-4" /> },
               { value: "board", label: <Columns3 className="h-4 w-4" /> },
@@ -103,6 +110,7 @@ export default function Cases() {
               )
             }
           </Async>
+          {list.data && <Pager total={list.data.total} limit={limit} offset={offset} onChange={(o) => setParam("offset", o ? String(o) : "")} />}
         </Card>
       </PageBody>
     </div>

@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Bot, Cog, Search, User } from "lucide-react";
 import { useAudit } from "@/api/hooks";
 import type { AuditEntry } from "@/api/types";
-import { Async, Card, DataTable, Drawer, JsonView, Kv, PageBody, PageHeader, Select, type Column } from "@/components/ui";
+import { Async, Card, DataTable, Drawer, JsonView, Kv, PageBody, PageHeader, PAGE_SIZE, Pager, Select, type Column } from "@/components/ui";
 import { fmtDateTime, relTime } from "@/lib/format";
 
 export default function Audit() {
@@ -10,7 +10,10 @@ export default function Audit() {
   const [action, setAction] = useState("");
   const [since, setSince] = useState("");
   const [applied, setApplied] = useState({ actor: "", action: "" });
-  const q = useAudit({ actor: applied.actor || undefined, action: applied.action || undefined, since: since ? new Date(Date.now() - Number(since) * 3600_000).toISOString() : undefined });
+  const [offset, setOffset] = useState(0);
+  // fixed when the range is picked: a cutoff recomputed on every render would be a new query each time
+  const sinceTs = useMemo(() => (since ? new Date(Date.now() - Number(since) * 3600_000).toISOString() : undefined), [since]);
+  const q = useAudit({ actor: applied.actor || undefined, action: applied.action || undefined, since: sinceTs, limit: PAGE_SIZE, offset });
   const [sel, setSel] = useState<AuditEntry | null>(null);
   const cols: Column<AuditEntry>[] = [
     { key: "ts", header: "Time", cell: (e) => <span className="whitespace-nowrap text-muted">{fmtDateTime(e.ts)}</span>, sort: (e) => e.ts },
@@ -39,6 +42,7 @@ export default function Audit() {
             onSubmit={(e) => {
               e.preventDefault();
               setApplied({ actor: actor.trim(), action: action.trim() });
+              setOffset(0);
             }}
           >
             <div className="relative min-w-[180px] flex-1">
@@ -46,10 +50,19 @@ export default function Audit() {
               <input className="input pl-9" placeholder="Actor" value={actor} onChange={(e) => setActor(e.target.value)} />
             </div>
             <input className="input max-w-[220px]" placeholder="Action (e.g. action.approved)" value={action} onChange={(e) => setAction(e.target.value)} />
-            <Select className="w-36" value={since} onChange={setSince} options={[{ value: "", label: "All time" }, { value: "1", label: "Last hour" }, { value: "24", label: "Last 24h" }, { value: "168", label: "Last 7 days" }]} />
+            <Select
+              className="w-36"
+              value={since}
+              onChange={(v) => {
+                setSince(v);
+                setOffset(0);
+              }}
+              options={[{ value: "", label: "All time" }, { value: "1", label: "Last hour" }, { value: "24", label: "Last 24h" }, { value: "168", label: "Last 7 days" }]}
+            />
             <button className="btn-secondary">Apply</button>
           </form>
           <Async q={q}>{(d) => <DataTable rows={d.items} columns={cols} rowKey={(e) => e.id} onRowClick={setSel} initialSort={{ key: "ts", dir: "desc" }} />}</Async>
+          {q.data && <Pager total={q.data.total} limit={PAGE_SIZE} offset={offset} onChange={setOffset} />}
         </Card>
       </PageBody>
       <Drawer open={!!sel} onClose={() => setSel(null)} title={sel?.action ?? ""} subtitle={sel ? relTime(sel.ts) : undefined}>

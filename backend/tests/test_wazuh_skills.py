@@ -80,7 +80,9 @@ def test_mcp_read_tools_all_have_an_owner():
     names = [t["name"] for t in (tools if isinstance(tools, list) else tools["tools"])]
     granted = {t for a in AGENTS for t in a["tools"]}
     read = [n for n in names if not is_action_tool(n)]
-    assert len(names) == 56  # v5.2.x, single-cluster (list_wazuh_clusters only exists in multi-cluster mode)
+    # v5.3.x, single-cluster, defaults: list_wazuh_clusters only exists in multi-cluster mode and
+    # lookup_threat_intel only when the server sets WAZUH_THREAT_INTEL=true
+    assert len(names) == 61
     assert not [n for n in read if n not in granted], "unowned MCP tools"
     assert not [t for t in granted if is_action_tool(t)], "agents must never hold state-changing tools"
 

@@ -8,6 +8,9 @@ interface AuthCtx {
   user: User | null;
   token: string | null;
   loading: boolean;
+  /** set when /auth/me failed with something other than 401 (a 401 logs the user out) */
+  error: unknown;
+  retry: () => void;
   login: (email: string, password: string) => Promise<User>;
   logout: () => void;
   can: (perm: string | string[] | undefined) => boolean;
@@ -57,8 +60,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const value = useMemo(
-    () => ({ user, token, loading: !!token && me.isLoading, login, logout, can }),
-    [user, token, me.isLoading, login, logout, can],
+    () => ({ user, token, loading: !!token && (me.isLoading || (me.isError && me.isFetching)), error: token ? me.error : null, retry: () => void me.refetch(), login, logout, can }),
+    [user, token, me.isLoading, me.isError, me.isFetching, me.error, me.refetch, login, logout, can],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

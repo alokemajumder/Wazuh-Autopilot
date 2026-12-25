@@ -1,4 +1,6 @@
 import secrets
+import threading
+import time
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -24,13 +26,48 @@ class LoginIn(BaseModel):
     password: str
 
 
+# Failed logins per account-and-address and per address, in memory (one process serves the API). Enough to make
+# password guessing slow; a reverse proxy can do more. Keyed on the pair so one client can't lock an account
+# for everyone else.
+LOGIN_MAX_FAILURES = 10
+LOGIN_MAX_FAILURES_PER_IP = 50
+LOGIN_WINDOW_S = 15 * 60
+_login_failures: dict[str, list[float]] = {}
+_login_lock = threading.Lock()
+
+
+def _throttled(keys: list[str]) -> bool:
+    cutoff = time.time() - LOGIN_WINDOW_S
+    with _login_lock:
+        for k in list(_login_failures):
+            _login_failures[k] = [t for t in _login_failures[k] if t > cutoff]
+            if not _login_failures[k]:
+                del _login_failures[k]
+        return any(len(_login_failures.get(k, [])) >= (LOGIN_MAX_FAILURES_PER_IP if k.startswith("ip:")
+                                                         else LOGIN_MAX_FAILURES) for k in keys)
+
+
+def _record_failure(keys: list[str]) -> None:
+    with _login_lock:
+        for k in keys:
+            _login_failures.setdefault(k, []).append(time.time())
+
+
 @router.post("/auth/login")
 def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.email == body.email.strip().lower()).first()
+    email = body.email.strip().lower()
+    keys = [f"login:{email[:200]}|{client_ip(request)}", f"ip:{client_ip(request)}"]
+    if _throttled(keys):
+        raise HTTPException(429, "Too many failed sign-in attempts. Try again in a few minutes.",
+                            headers={"Retry-After": str(LOGIN_WINDOW_S)})
+    user = db.query(User).filter(User.email == email).first()
     if not user or not user.active or not verify_password(body.password, user.password_hash):
+        _record_failure(keys)
         audit(db, "auth.failed", actor_name=body.email[:120], actor_type="user", ip=client_ip(request))
         db.commit()
         raise HTTPException(401, "Invalid email or password")
+    with _login_lock:
+        _login_failures.pop(keys[0], None)
     user.last_login_at = utcnow()
     token, ttl = create_access_token(user)
     audit(db, "auth.login", actor_id=user.id, actor_name=user.name, actor_type="user", target=user.email,

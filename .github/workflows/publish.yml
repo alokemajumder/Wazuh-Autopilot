@@ -42,9 +42,11 @@ jobs:
           python-version: "3.12"
       - name: Version matches the release tag
         if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
         run: |
           v=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' backend/wazuh_autopilot/config.py)
-          test "v$v" = "${{ github.event.release.tag_name }}" || { echo "config.py VERSION $v does not match tag ${{ github.event.release.tag_name }}"; exit 1; }
+          test "v$v" = "$TAG" || { echo "config.py VERSION $v does not match tag $TAG"; exit 1; }
       - name: Build
         run: pip install build twine && python -m build && twine check --strict dist/*
       - uses: actions/upload-artifact@v7

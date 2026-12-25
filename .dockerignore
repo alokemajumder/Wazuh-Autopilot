@@ -7,3 +7,8 @@ mock-wazuh
 docs
 *.md
 .env
+.env.*
+.env *
+.git
+.claude
+.ruff_cache

@@ -1,4 +1,4 @@
-"""Wazuh MCP Server connectivity (alokemajumder/Wazuh-MCP-Server v5.2.x).
+"""Wazuh MCP Server connectivity (alokemajumder/Wazuh-MCP-Server v5.2.x and 5.3.x).
 
 Two clients:
   * the agents' client drops every state-changing wazuh_* tool at list time, so
@@ -104,6 +104,39 @@ def result_text(result: dict) -> str:
         elif isinstance(block, dict) and "json" in block:
             parts.append(json.dumps(block["json"]))
     return "\n".join(parts)
+
+
+# Wazuh MCP Server 5.3+ ends a result that is missing parts (failed Indexer shards, an unreadable section, a
+# response cut to size) with this notice, after the JSON.
+PARTIAL_MARK = "[Result completeness: PARTIAL]"
+_JSON = json.JSONDecoder()
+
+
+def parse_result(text: str) -> tuple[object | None, str | None]:
+    """Parse a tool result: a label line, a JSON document, then possibly a completeness notice.
+
+    Returns (data, partial). data is None when no JSON document could be read. partial is None for a complete
+    result, else the server's reasons. The notice only counts after the JSON, so alert text can't fake one.
+    """
+    starts = {0, text.find("\n") + 1, text.find("{"), text.find("[")}
+    for start in sorted(i for i in starts if i >= 0):
+        while start < len(text) and text[start].isspace():
+            start += 1
+        try:
+            data, end = _JSON.raw_decode(text, start)
+        except ValueError:
+            continue
+        if isinstance(data, (dict, list)):
+            return data, _partial_reasons(text[end:])
+    return None, _partial_reasons(text)
+
+
+def _partial_reasons(tail: str) -> str | None:
+    at = tail.find(PARTIAL_MARK)
+    if at < 0:
+        return None
+    reasons = [line[2:].strip() for line in tail[at:].splitlines() if line.startswith("- ")]
+    return "; ".join(reasons)[:500] or "the server gave no reason"
 
 
 class WazuhMCP:

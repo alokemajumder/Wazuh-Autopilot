@@ -5,6 +5,8 @@ node_modules/
 .env
 .env.local
 .env.*.local
+# Finder duplicates such as ".env 2.example"
+.env *.example
 
 # Data directories
 /var/lib/wazuh-autopilot/
