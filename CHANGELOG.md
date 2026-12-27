@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The peers trusted for `X-Forwarded-For` can be set with `FORWARDED_ALLOW_IPS` (still `*` by default). Set it when the port is reachable without a proxy, or the audit log's IPs can be forged.
 
 ### Changed
+- The console builds with React 19, Vite 8 and TypeScript 7 (from 18, 5 and 5.9). Vite 8 needs Node 20.19+ or 22.12+ to build the UI from source; the image and the published wheel are unaffected.
 - **Approved actions expire.** Approving restarts the expiry clock, and an approved action nobody executes expires like an unanswered proposal; it could be run weeks later before. A reject no longer overwrites an action the executor has already started.
 - **Actions after a restart.** An action interrupted mid-execution stayed `executing` for good and blocked new proposals for its target. It is now failed with the outcome marked unknown, and approved actions that were waiting in the queue run.
 - **Business hours** for autonomous execution follow the organisation's timezone instead of UTC. New dependency: `tzdata`.
