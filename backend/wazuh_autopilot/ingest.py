@@ -1,6 +1,7 @@
 """Alert ingestion (webhook + MCP polling), deterministic case grouping and workflow triggering."""
 
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func
@@ -17,6 +18,7 @@ from .settings_store import get_section, set_section
 log = logging.getLogger(__name__)
 
 SEVERITY_ORDER = ["informational", "low", "medium", "high", "critical"]
+_lane_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="lane")
 
 
 def level_to_severity(level: int) -> str:
@@ -87,12 +89,41 @@ def _pick_workflow(db: Session, severity: str) -> Workflow | None:
     return best
 
 
+def _top_lane(db: Session) -> Workflow | None:
+    """The alert workflow with the highest severity bar: the full investigation."""
+    return _pick_workflow(db, SEVERITY_ORDER[-1])
+
+
+def _start_run(wf_id: str, case_id: str, payload: dict, alert_id: str, escalate_to: str | None,
+               model_settings: dict | None = None) -> None:
+    """Start the run for a new case. With an escalation target, first ask the decision model whether the alert
+    belongs in the full swarm instead (lanes.should_escalate): it can move the run up, never down."""
+    from .orchestrator import orchestrator
+    try:
+        if escalate_to:
+            from .lanes import should_escalate
+            escalate, why = should_escalate(payload["alerts"][0], model_settings or {})
+            if escalate:
+                with session_scope() as db:
+                    db.add(TimelineEvent(case_id=case_id, kind="status", actor="autopilot",
+                                         text=f"Escalated to the full investigation workflow ({why})"))
+                    audit(db, "run.escalated", target=escalate_to, detail={"case_id": case_id, "from": wf_id, "why": why})
+                wf_id = escalate_to
+        orchestrator.start_run(wf_id, payload, trigger="alert", case_id=case_id, alert_ids=[alert_id])
+    except Exception:
+        log.exception("failed to start workflow %s", wf_id)
+
+
 def ingest(raws: list[dict], source: str = "webhook") -> dict:
     """Store alerts, group into cases, and start workflows for new incidents."""
-    to_start: list[tuple[str, str, dict, str]] = []
+    to_start: list[tuple[str, str, dict, str, str | None]] = []
     accepted, case_ids = 0, []
+    model_settings: dict = {}
     with session_scope() as db:
         cfg = get_section(db, "ingestion")
+        top = _top_lane(db) if cfg.get("lane_classifier") == "llm" else None
+        if top:
+            model_settings = get_section(db, "model")
         min_level = int(cfg.get("min_level", 10))
         group_window = timedelta(minutes=int(cfg.get("group_window_min", 60)))
         max_runs = int(cfg.get("max_runs_per_hour", 30))
@@ -144,16 +175,16 @@ def ingest(raws: list[dict], source: str = "webhook") -> dict:
             wf = _pick_workflow(db, alert.severity)
             if wf and runs_last_hour < max_runs:
                 runs_last_hour += 1
-                to_start.append((wf.id, case.id, {"alerts": [raw]}, alert.id))
+                to_start.append((wf.id, case.id, {"alerts": [raw]}, alert.id,
+                                 top.id if top and top.id != wf.id else None))
             elif wf:
                 db.add(TimelineEvent(case_id=case.id, kind="status", actor="autopilot",
                                      text="Automatic triage skipped: hourly run budget reached"))
-    from .orchestrator import orchestrator
-    for wf_id, case_id, payload, alert_id in to_start:
-        try:
-            orchestrator.start_run(wf_id, payload, trigger="alert", case_id=case_id, alert_ids=[alert_id])
-        except Exception:
-            log.exception("failed to start workflow %s", wf_id)
+    for wf_id, case_id, payload, alert_id, escalate_to in to_start:
+        if escalate_to:  # one model call per alert: keep it off the webhook's request thread
+            _lane_pool.submit(_start_run, wf_id, case_id, payload, alert_id, escalate_to, model_settings)
+        else:
+            _start_run(wf_id, case_id, payload, alert_id, None)
     if case_ids:
         from .notify import notify
         notify("critical_case", f":rotating_light: {len(case_ids)} new incident(s) opened by Autopilot")

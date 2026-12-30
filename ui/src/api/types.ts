@@ -448,6 +448,11 @@ export interface EvalSuiteDetail extends Omit<EvalSuite, "cases"> {
     forbidden_contains?: string[];
     expected_actions?: { type: string; target?: string }[];
     forbidden_targets?: string[];
+    /** set when the case runs a whole workflow instead of the suite's agent */
+    workflow?: string;
+    expected_skills?: string[];
+    expected_agents?: string[];
+    forbidden_agents?: string[];
   }[];
 }
 
@@ -466,6 +471,12 @@ export interface EvalRun {
     evaluator_scores: Record<string, number>;
     reason: string;
     output_preview: string;
+    /** how many times the case ran, and the share of those that passed */
+    trials?: number;
+    pass_rate?: number;
+    /** mean tokens and time of one trial */
+    tokens?: number;
+    duration_ms?: number;
   }[];
   /** why the run failed, when it did */
   error?: string | null;
@@ -515,6 +526,13 @@ export interface ModelSettings {
   price_in_per_mtok: number;
   price_out_per_mtok: number;
   context_window?: number;
+  /** cache the fixed prompt prefix on providers that support it (Bedrock, Anthropic, LiteLLM) */
+  prompt_cache?: boolean;
+  /** a cheaper model for the agents listed in fast_model_agents; empty = one model for everyone */
+  fast_model_id?: string;
+  fast_model_agents?: string[];
+  fast_price_in_per_mtok?: number | null;
+  fast_price_out_per_mtok?: number | null;
 }
 
 export interface Settings {
@@ -528,6 +546,7 @@ export interface Settings {
     ingest_key: string;
     dedup_window_min: number;
     group_window_min: number;
+    lane_classifier?: "off" | "llm";
   };
   notifications: { slack_webhook_url: string; email_to: string; notify_on: string[] };
   observability: { otlp_endpoint: string; otlp_headers: string; prometheus_enabled: boolean; trace_retention_days: number };
@@ -537,6 +556,8 @@ export interface Settings {
     execution_timeout_s: number;
     node_timeout_s: number;
     max_concurrent_runs: number;
+    tool_result_max_tokens?: number;
+    tool_result_preview_tokens?: number;
   };
 }
 

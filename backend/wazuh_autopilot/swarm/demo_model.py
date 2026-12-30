@@ -304,7 +304,7 @@ def _script(agent: str, c: _Ctx) -> list:
 
 class DemoModel(Model):
     def __init__(self, model_id: str = "autopilot-demo-1", latency: tuple[float, float] = (0.35, 1.1)):
-        self.config = {"model_id": model_id}
+        self.config = {"model_id": model_id, "context_window_limit": 200_000}
         self.latency = latency
 
     def update_config(self, **model_config: Any) -> None:

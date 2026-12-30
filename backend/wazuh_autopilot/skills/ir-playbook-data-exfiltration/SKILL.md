@@ -13,7 +13,8 @@ metadata:
 Severity **high → critical** depending on data classification and whether transfer is ongoing. Regulated data
 (PII/PHI/cardholder) can start breach-notification clocks, so record timestamps precisely. Rule IDs are from the
 stock Wazuh 4.14 ruleset (levels official). Full procedure, forensic commands and notification templates:
-`references/playbook.md`.
+`references/playbook.md`, read with
+`read_skill_reference` (list its sections first, then open only the ones you need).
 
 ## 1. Detection signals
 

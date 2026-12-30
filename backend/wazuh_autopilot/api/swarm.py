@@ -486,11 +486,13 @@ def get_suite(suite_id: str, _: Principal = Depends(require("evals:read")), db: 
 
 
 @router.post("/evals/suites/{suite_id}/run")
-def run_suite(suite_id: str, principal: Principal = Depends(require("evals:run")), db: Session = Depends(get_db)):
+def run_suite(suite_id: str, trials: int = 1, principal: Principal = Depends(require("evals:run")),
+              db: Session = Depends(get_db)):
+    """`trials` repeats every case (1-10). A model is not deterministic: one trial says little about a pass rate."""
     db.get(EvalSuite, suite_id) or not_found("suite")
     audit_user(db, principal, "eval.run", suite_id)
     db.commit()
-    rid = start_eval(suite_id)
+    rid = start_eval(suite_id, trials=trials)
     return _eval_run_out(db.get(EvalRun, rid))
 
 

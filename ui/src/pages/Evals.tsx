@@ -6,7 +6,7 @@ import { errorMessage } from "@/api/client";
 import { Async, Card, CardHeader, EmptyState, PageBody, PageHeader, ProgressBar, Spinner, StatusBadge } from "@/components/ui";
 import { SeriesChart, useColors } from "@/components/charts";
 import { AgentAvatar } from "@/components/icons";
-import { fmtPct, relTime } from "@/lib/format";
+import { fmtMs, fmtNum, fmtPct, relTime } from "@/lib/format";
 import { useAuth } from "@/lib/auth";
 import { useToast } from "@/lib/toast";
 import { cn } from "@/lib/cn";
@@ -22,7 +22,7 @@ export default function Evals() {
 
   return (
     <div>
-      <PageHeader title="Evals" subtitle="Validate agents before you ship changes, using strands-agents-evals (tool selection, output checks, LLM-judged goal success)" />
+      <PageHeader title="Evals" subtitle="Validate agents and workflows before you ship changes, using strands-agents-evals (tool and skill selection, proposed actions, output checks)" />
       <PageBody>
         <Async q={suites} isEmpty={(d) => !d.length} empty={<Card><EmptyState icon={<FlaskConical className="h-5 w-5" />} title="No eval suites" /></Card>}>
           {(list) => (
@@ -70,6 +70,7 @@ function SuiteDetail({ id }: { id: string }) {
   const { can } = useAuth();
   const toast = useToast();
   const col = useColors();
+  const [trials, setTrials] = useState(1);
   const list = useMemo(() => [...(runs.data?.items ?? [])].sort((a, b) => b.started_at.localeCompare(a.started_at)), [runs.data]);
   const latest = list[0];
   const trend = [...list]
@@ -85,13 +86,22 @@ function SuiteDetail({ id }: { id: string }) {
           subtitle={suite.data ? `Agent ${suite.data.agent_id} · evaluators: ${suite.data.evaluators.join(", ")}` : undefined}
           right={
             can("evals:run") && (
-              <button
-                className="btn-primary"
-                disabled={run.isPending || latest?.status === "running"}
-                onClick={() => run.mutate(id, { onSuccess: () => toast.success("Eval started"), onError: (e) => toast.error("Couldn't start eval", errorMessage(e)) })}
-              >
-                {run.isPending || latest?.status === "running" ? <Spinner className="text-white" /> : <Play className="h-4 w-4" />} Run suite
-              </button>
+              <div className="flex items-center gap-2">
+                <select className="input w-auto" aria-label="Trials per case" title="A model is not deterministic: repeat each case to see how often it passes" value={trials} onChange={(e) => setTrials(Number(e.target.value))}>
+                  {[1, 3, 5, 10].map((n) => (
+                    <option key={n} value={n}>
+                      {n} {n === 1 ? "trial" : "trials"}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  className="btn-primary"
+                  disabled={run.isPending || latest?.status === "running"}
+                  onClick={() => run.mutate({ id, trials }, { onSuccess: () => toast.success("Eval started"), onError: (e) => toast.error("Couldn't start eval", errorMessage(e)) })}
+                >
+                  {run.isPending || latest?.status === "running" ? <Spinner className="text-white" /> : <Play className="h-4 w-4" />} Run suite
+                </button>
+              </div>
             )
           }
         />
@@ -101,7 +111,7 @@ function SuiteDetail({ id }: { id: string }) {
             <div className="text-4xl font-light">{latest?.overall_score !== null && latest?.overall_score !== undefined ? fmtPct(latest.overall_score, 0, true) : "—"}</div>
             <div className="flex items-center gap-2 text-xs text-muted">
               {latest && <StatusBadge value={latest.status} />}
-              {latest?.pass_rate !== null && latest?.pass_rate !== undefined && <span>{fmtPct(latest.pass_rate, 0, true)} of cases passed</span>}
+              {latest?.pass_rate !== null && latest?.pass_rate !== undefined && <span>{fmtPct(latest.pass_rate, 0, true)} of trials passed</span>}
             </div>
             <ProgressBar value={(latest?.overall_score ?? 0) * 100} tone={(latest?.overall_score ?? 0) >= 0.85 ? "success" : "accent"} />
           </div>
@@ -121,6 +131,22 @@ function SuiteDetail({ id }: { id: string }) {
                 <div className="text-sm">{c.name}</div>
                 <div className="mt-0.5 text-xs text-muted">{c.input}</div>
                 <div className="mt-1.5 flex flex-wrap gap-1">
+                  {c.workflow && <span className="chip font-mono">runs workflow {c.workflow}</span>}
+                  {(c.expected_agents ?? []).map((t) => (
+                    <span key={`ag-${t}`} className="chip font-mono">
+                      {t} takes part
+                    </span>
+                  ))}
+                  {(c.forbidden_agents ?? []).map((t) => (
+                    <span key={`nag-${t}`} className="chip font-mono">
+                      {t} stays out
+                    </span>
+                  ))}
+                  {(c.expected_skills ?? []).map((t) => (
+                    <span key={`sk-${t}`} className="chip font-mono">
+                      loads {t}
+                    </span>
+                  ))}
                   {(c.expected_tools ?? []).map((t) => (
                     <span key={`t-${t}`} className="chip font-mono">
                       calls {t}
@@ -164,6 +190,7 @@ function SuiteDetail({ id }: { id: string }) {
 
 function Results({ run }: { run: EvalRun }) {
   const evaluators = Array.from(new Set(run.results.flatMap((r) => Object.keys(r.evaluator_scores))));
+  const measured = run.results.some((r) => r.tokens !== undefined);
   return (
     <Card>
       <CardHeader title="Latest results" subtitle={`Started ${relTime(run.started_at)}`} />
@@ -181,6 +208,9 @@ function Results({ run }: { run: EvalRun }) {
               <tr className="border-b border-line">
                 <th className="th">Case</th>
                 <th className="th">Result</th>
+                {measured && <th className="th">Trials passed</th>}
+                {measured && <th className="th">Tokens</th>}
+                {measured && <th className="th">Time</th>}
                 {evaluators.map((e) => (
                   <th key={e} className="th">
                     {e}
@@ -196,6 +226,13 @@ function Results({ run }: { run: EvalRun }) {
                   <td className="td">
                     {r.passed ? <CheckCircle2 className="h-4 w-4 text-success" /> : <CircleX className="h-4 w-4 text-danger" />}
                   </td>
+                  {measured && (
+                    <td className="td">
+                      {r.trials ? `${Math.round((r.pass_rate ?? 0) * r.trials)}/${r.trials}` : "—"}
+                    </td>
+                  )}
+                  {measured && <td className="td">{r.tokens !== undefined ? fmtNum(r.tokens) : "—"}</td>}
+                  {measured && <td className="td">{r.duration_ms !== undefined ? fmtMs(r.duration_ms) : "—"}</td>}
                   {evaluators.map((e) => (
                     <td key={e} className="td">
                       {r.evaluator_scores[e] !== undefined ? fmtPct(r.evaluator_scores[e], 0, true) : "—"}

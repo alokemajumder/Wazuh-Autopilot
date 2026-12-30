@@ -66,15 +66,28 @@ def defaults() -> dict:
             "api_key": cfg.model_api_key, "region": cfg.aws_region,
             "temperature": 0.2, "max_tokens": 4096, "guardrail_id": "", "guardrail_version": "DRAFT",
             "price_in_per_mtok": 3.0, "price_out_per_mtok": 15.0,
+            # Prompt caching (Claude on Bedrock, Anthropic, LiteLLM). Cache prices default to the usual ratios
+            # of the input price (read 0.1x, write 1.25x) when left empty.
+            "prompt_cache": True, "price_cache_read_per_mtok": None, "price_cache_write_per_mtok": None,
+            # Optional cheaper model for the routing, triage, verification and reporting agents. Empty: every
+            # agent runs model_id. An agent's own model override always wins.
+            "fast_model_id": "", "fast_model_agents": ["commander", "triage", "responder", "reporting"],
+            "fast_price_in_per_mtok": None, "fast_price_out_per_mtok": None,
         },
         "ingestion": {
             "mode": "both" if cfg.demo_mode else "webhook", "poll_interval_s": 30, "min_level": 10,
             "ingest_key": cfg.ingest_key or secrets.token_urlsafe(24),
             "dedup_window_min": 10, "group_window_min": 60, "max_runs_per_hour": 30,
+            # "llm": a decision model may move an alert from the fast lane up to the full swarm. It never
+            # moves one down, and any failure or uncertain answer keeps the severity-based lane.
+            "lane_classifier": "off",
         },
         "notifications": {"slack_webhook_url": "", "email_to": "", "notify_on": ["critical_case", "approval_needed", "action_failed"]},
         "observability": {"otlp_endpoint": "", "otlp_headers": "", "prometheus_enabled": True, "trace_retention_days": 30},
-        "swarm": {"max_handoffs": 12, "max_iterations": 16, "execution_timeout_s": 900, "node_timeout_s": 300, "max_concurrent_runs": 4},
+        "swarm": {"max_handoffs": 12, "max_iterations": 16, "execution_timeout_s": 900, "node_timeout_s": 300, "max_concurrent_runs": 4,
+                  # A tool result over tool_result_max_tokens is cut to a preview of tool_result_preview_tokens; the
+                  # agent can read the rest with retrieve_context. 0 turns the cap off.
+                  "tool_result_max_tokens": 4000, "tool_result_preview_tokens": 2000},
         "policy": {
             "autonomy_level": "supervised" if cfg.demo_mode else "recommend",
             "action_rules": [],  # filled by seed from the action catalog

@@ -14,7 +14,8 @@ Severity **medium → critical** depending on payload and follow-on activity. MI
 T1140, T1105, T1566.001, T1003, T1547.001, T1112, T1562.001. Rule IDs are from the stock Wazuh 4.14 ruleset
 (levels official). Coverage depends on **Sysmon** (group `sysmon_eid1_detections` etc.) and
 **PowerShell/Operational script-block logging** (Event ID 4104; group `powershell`) being collected.
-Full procedure and decoding guidance: `references/playbook.md`.
+Full procedure and decoding guidance: `references/playbook.md`, read with
+`read_skill_reference` (list its sections first, then open only the ones you need).
 
 ## 1. Detection signals
 

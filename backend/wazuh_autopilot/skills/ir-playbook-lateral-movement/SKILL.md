@@ -12,7 +12,8 @@ metadata:
 
 Severity **critical**: lateral movement means an adversary already has a foothold and valid credentials.
 Correlate across hosts before containment. Rule IDs are from the stock Wazuh 4.14 ruleset (levels official);
-several need Sysmon or PowerShell script-block logging on the endpoints. Full procedure: `references/playbook.md`.
+several need Sysmon or PowerShell script-block logging on the endpoints. Full procedure: `references/playbook.md`, read with
+`read_skill_reference` (list its sections first, then open only the ones you need).
 
 ## 1. Detection signals
 
