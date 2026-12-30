@@ -157,13 +157,15 @@ Spans form a tree for the trace waterfall view.
 
 ## Evals (strands-agents-evals)
 
-- `GET /evals/suites` → `[{id, name, agent_id, description, cases: n, evaluators:["ToolCalled","Contains"], last_score, last_run_at}]`
-- `GET /evals/suites/{id}` → suite + `cases:[{name, input, expected_tools?, expected_contains?, forbidden_tools?, forbidden_contains?, expected_actions?:[{type, target?}], forbidden_targets?}]`
-- `POST /evals/suites/{id}/run` (evals:run) → `EvalRun`
+- `GET /evals/suites` → `[{id, name, agent_id, description, cases: n, evaluators:["ToolCalled","Contains","SkillLoaded"], last_score, last_run_at}]`
+- `GET /evals/suites/{id}` → suite + `cases:[{name, input, expected_tools?, expected_contains?, forbidden_tools?, forbidden_contains?, expected_actions?:[{type, target?}], forbidden_targets?, expected_skills?, workflow?, payload?, expected_agents?, forbidden_agents?}]`. A case with `workflow` runs that workflow dry-run with `payload` (default `{prompt: input}`) instead of the suite's agent.
+- `POST /evals/suites/{id}/run?trials=1` (evals:run) → `EvalRun`. `trials` (1–10) repeats every case.
 - `GET /evals/runs?suite_id=` → `EvalRun[]`
 - `GET /evals/runs/{id}` → `EvalRun`
 
-`EvalRun = {id, suite_id, status, started_at, finished_at, overall_score (0-1), pass_rate, results:[{case, passed, score, evaluator_scores:{name: score}, reason, tools_called, output_preview}], error}`
+`EvalRun = {id, suite_id, status, started_at, finished_at, overall_score (0-1), pass_rate, results:[{case, passed, trials, pass_rate, score, evaluator_scores:{name: score}, reason, tools_called, tokens, duration_ms, output_preview}], error}`
+
+A case's `passed` is true only if every trial passed; its `pass_rate` is the share that did, and `score`, `evaluator_scores`, `tokens` and `duration_ms` are means over the trials. The run's `pass_rate` is the share of all trials that passed.
 
 ## Governance
 
@@ -190,12 +192,12 @@ Settings = {
   org: {name, timezone, logo_initials},
   wazuh: {mcp_url, api_key, verify_tls, toolsets:["alerts","agents","vulnerabilities","analysis","compliance","system","response"], request_timeout_s},
   model: ModelSettings,
-  ingestion: {mode:"poll|webhook|both", poll_interval_s, min_level, ingest_key, dedup_window_min, group_window_min, max_runs_per_hour},
+  ingestion: {mode:"poll|webhook|both", poll_interval_s, min_level, ingest_key, dedup_window_min, group_window_min, max_runs_per_hour, lane_classifier:"off|llm"},
   notifications: {slack_webhook_url, email_to, notify_on:["critical_case","approval_needed","action_failed"]},
   observability: {otlp_endpoint, otlp_headers, prometheus_enabled, trace_retention_days},
-  swarm: {max_handoffs, max_iterations, execution_timeout_s, node_timeout_s, max_concurrent_runs}
+  swarm: {max_handoffs, max_iterations, execution_timeout_s, node_timeout_s, max_concurrent_runs, tool_result_max_tokens (0 = no cap), tool_result_preview_tokens}
 }
-ModelSettings = {provider:"bedrock|anthropic|openai|nvidia_nim|vllm|litellm|ollama|demo", model_id, base_url, api_key, region, context_window (Ollama), temperature (not sent to Claude models), max_tokens, guardrail_id, guardrail_version, price_in_per_mtok, price_out_per_mtok}
+ModelSettings = {provider:"bedrock|anthropic|openai|nvidia_nim|vllm|litellm|ollama|demo", model_id, base_url, api_key, region, context_window (Ollama, OpenAI-compatible, LiteLLM), temperature (not sent to Claude models), max_tokens, guardrail_id, guardrail_version, price_in_per_mtok, price_out_per_mtok, prompt_cache, price_cache_read_per_mtok, price_cache_write_per_mtok, fast_model_id, fast_model_agents:[agent_id], fast_price_in_per_mtok, fast_price_out_per_mtok}
 ```
 - `GET /settings/providers` → `[{id:"vllm", label:"vLLM", description, fields:["base_url","model_id","api_key"], defaults:{base_url:"http://vllm:8000/v1", model_id:"Qwen/Qwen3-32B"}, local: bool}]`
 

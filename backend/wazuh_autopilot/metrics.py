@@ -127,14 +127,23 @@ def _prices(db: Session) -> tuple[float, float]:
     return float(m.get("price_in_per_mtok") or 0), float(m.get("price_out_per_mtok") or 0)
 
 
+def _span_cost(kind: str, tokens_in, tokens_out, attributes, price_in: float, price_out: float) -> float:
+    """Cost of one span. Spans written since cached tokens are priced carry their own cost_usd; it is counted
+    once, on the agent span, because the run and model spans repeat the same tokens. Older spans have no
+    cost_usd and fall back to tokens x the configured prices."""
+    if "cost_usd" in (attributes or {}):
+        return float(attributes["cost_usd"] or 0) if kind == "agent" else 0.0
+    return (tokens_in or 0) / 1e6 * price_in + (tokens_out or 0) / 1e6 * price_out
+
+
 def agent_health(db: Session, running_agents: set[str] | None = None) -> dict[str, dict]:
     since = utcnow() - timedelta(hours=24)
     price_in, price_out = _prices(db)
     rows = db.query(Span.agent_id, Span.kind, Span.status, Span.duration_ms, Span.tokens_in, Span.tokens_out,
-                    Span.started_at, Span.error).filter(Span.started_at >= since, Span.agent_id.is_not(None)).all()
+                    Span.started_at, Span.error, Span.attributes).filter(Span.started_at >= since, Span.agent_id.is_not(None)).all()
     per: dict[str, dict] = defaultdict(lambda: {"runs": 0, "errors": 0, "lat": [], "tokens": 0, "tin": 0, "tout": 0,
-                                                "last": None, "last_error": None})
-    for agent, kind, status, dur, tin, tout, started, err in rows:
+                                                "cost": 0.0, "last": None, "last_error": None})
+    for agent, kind, status, dur, tin, tout, started, err, attrs in rows:
         p = per[agent]
         if kind == "agent":
             p["runs"] += 1
@@ -145,6 +154,7 @@ def agent_health(db: Session, running_agents: set[str] | None = None) -> dict[st
             p["last_error"] = err
         p["tin"] += tin or 0
         p["tout"] += tout or 0
+        p["cost"] += _span_cost(kind, tin, tout, attrs, price_in, price_out)
     out = {}
     for agent in [a for (a,) in db.query(AgentDef.id).all()]:
         p = per.get(agent)
@@ -162,7 +172,7 @@ def agent_health(db: Session, running_agents: set[str] | None = None) -> dict[st
         out[agent] = {"status": status, "score": score, "runs_24h": p["runs"], "error_rate": err_rate,
                       "avg_latency_ms": int(sum(lat) / len(lat)), "p95_latency_ms": p95,
                       "tokens_24h": p["tin"] + p["tout"],
-                      "cost_24h_usd": round(p["tin"] / 1e6 * price_in + p["tout"] / 1e6 * price_out, 3),
+                      "cost_24h_usd": round(p["cost"], 3),
                       "last_run_at": p["last"].isoformat() if p["last"] else None, "last_error": p["last_error"],
                       "_status": "running" if running else ("error" if status == "down" else "idle")}
     return out
@@ -214,7 +224,7 @@ def timeseries(db: Session, metric: str, rng: str, agent_id: str | None = None) 
         elif metric == "errors" and s.status == "error":
             v = 1
         elif metric == "cost":
-            v = (s.tokens_in or 0) / 1e6 * price_in + (s.tokens_out or 0) / 1e6 * price_out
+            v = _span_cost(s.kind, s.tokens_in, s.tokens_out, s.attributes, price_in, price_out)
         elif metric == "tool_calls" and s.kind in {"tool", "handoff"}:
             v = 1
         else:

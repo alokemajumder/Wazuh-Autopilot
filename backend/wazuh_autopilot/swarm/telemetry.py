@@ -42,17 +42,52 @@ def _tool_result_text(result) -> str:
     return _preview("\n".join(parts))
 
 
+def _rates(price_in: float, price_out: float, cache_read=None, cache_write=None) -> dict:
+    """USD per million tokens. Cache prices default to the usual ratios of the input price."""
+    return {"in": price_in, "out": price_out,
+            "cache_read": float(cache_read) if cache_read is not None else price_in * 0.1,
+            "cache_write": float(cache_write) if cache_write is not None else price_in * 1.25}
+
+
+def pricing(model_settings: dict) -> dict:
+    """Token prices for a run: the default model's, and the fast model's for the agents that run on it."""
+    p_in = float(model_settings.get("price_in_per_mtok") or 0)
+    p_out = float(model_settings.get("price_out_per_mtok") or 0)
+    out = {"default": _rates(p_in, p_out, model_settings.get("price_cache_read_per_mtok"),
+                             model_settings.get("price_cache_write_per_mtok")), "agents": {}}
+    if model_settings.get("fast_model_id"):
+        f_in, f_out = model_settings.get("fast_price_in_per_mtok"), model_settings.get("fast_price_out_per_mtok")
+        fast = _rates(float(f_in) if f_in is not None else p_in, float(f_out) if f_out is not None else p_out)
+        out["agents"] = {a: fast for a in model_settings.get("fast_model_agents") or []}
+    return out
+
+
+def usage_counts(usage: dict) -> tuple[int, int, int, int]:
+    """(input, output, cache read, cache write) tokens, with input always including the cached ones.
+
+    Providers differ: some report cached tokens inside inputTokens, others only in the cache fields. totalTokens
+    includes them either way, so input is whatever totalTokens leaves after the output."""
+    inp, out = usage.get("inputTokens", 0) or 0, usage.get("outputTokens", 0) or 0
+    read, write = usage.get("cacheReadInputTokens", 0) or 0, usage.get("cacheWriteInputTokens", 0) or 0
+    total = usage.get("totalTokens", 0) or 0
+    return max(inp, total - out, 0), out, read, write
+
+
 class RunTracer(HookProvider):
     """One tracer per run, shared by every agent in the run."""
 
-    def __init__(self, run_id: str, root_span_id: str, prices: tuple[float, float]):
+    def __init__(self, run_id: str, root_span_id: str, prices: tuple[float, float] | dict):
         self.run_id = run_id
         self.root = root_span_id
-        self.price_in, self.price_out = prices
+        if not isinstance(prices, dict):  # a plain (input, output) pair
+            prices = {"default": _rates(*prices), "agents": {}}
+        self._rates, self._agent_rates = prices["default"], prices.get("agents") or {}
+        self.cost_usd = 0.0
+        self.cache_read = self.cache_write = 0
         self._lock = threading.Lock()
         self._open: dict[str, dict] = {}
         self._agent_span: dict[str, str] = {}
-        self._usage_seen: dict[str, tuple[int, int]] = {}
+        self._usage_seen: dict[str, tuple[int, int, int, int]] = {}
         self._last_model_span: dict[str, str] = {}
         self.tokens_in = self.tokens_out = self.tool_calls = self.errors = 0
         self.agents: list[str] = []
@@ -98,24 +133,35 @@ class RunTracer(HookProvider):
         """Strands updates token usage after AfterModelCallEvent, so attribute each model call's tokens at the
         next checkpoint (next model call or end of invocation) and patch the span retroactively."""
         agent = agent_obj.name
-        u = agent_obj.event_loop_metrics.accumulated_usage
-        cur = (u.get("inputTokens", 0), u.get("outputTokens", 0))
-        seen = self._usage_seen.get(agent, (0, 0))
-        d_in, d_out = max(0, cur[0] - seen[0]), max(0, cur[1] - seen[1])
+        cur = usage_counts(agent_obj.event_loop_metrics.accumulated_usage)
+        seen = self._usage_seen.get(agent, (0, 0, 0, 0))
+        d_in, d_out, d_read, d_write = (max(0, c - s) for c, s in zip(cur, seen))
         self._usage_seen[agent] = cur
         span_id = self._last_model_span.pop(agent, None)
         if not (d_in or d_out):
             return
+        # Cached tokens are part of d_in but billed at their own rates.
+        r = self._agent_rates.get(agent, self._rates)
+        fresh = max(0, d_in - d_read - d_write)
+        cost = (fresh * r["in"] + d_read * r["cache_read"] + d_write * r["cache_write"] + d_out * r["out"]) / 1e6
         self.tokens_in += d_in
         self.tokens_out += d_out
+        self.cache_read += d_read
+        self.cache_write += d_write
+        self.cost_usd += cost
         if span_id:
             with session_scope() as db:
                 row = db.get(Span, span_id)
                 if row:
                     row.tokens_in, row.tokens_out = d_in, d_out
-        agent_span = self._agent_tokens.setdefault(agent, [0, 0])
+                    row.attributes = {**(row.attributes or {}), "cache_read_tokens": d_read,
+                                      "cache_write_tokens": d_write, "cost_usd": round(cost, 6)}
+        agent_span = self._agent_tokens.setdefault(agent, [0, 0, 0, 0, 0.0])
         agent_span[0] += d_in
         agent_span[1] += d_out
+        agent_span[2] += d_read
+        agent_span[3] += d_write
+        agent_span[4] += cost
 
     # -- hooks --------------------------------------------------------------
     def register_hooks(self, registry: HookRegistry) -> None:
@@ -136,9 +182,8 @@ class RunTracer(HookProvider):
                 if m.get("role") == "user":
                     last_user = " ".join(b.get("text", "") for b in m.get("content", []) if isinstance(b, dict))
                     break
-            u = event.agent.event_loop_metrics.accumulated_usage
-            self._usage_seen[agent] = (u.get("inputTokens", 0), u.get("outputTokens", 0))
-            self._agent_tokens[agent] = [0, 0]
+            self._usage_seen[agent] = usage_counts(event.agent.event_loop_metrics.accumulated_usage)
+            self._agent_tokens[agent] = [0, 0, 0, 0, 0.0]
             self._agent_span[agent] = self._start(f"agent:{agent}", "agent", agent, agent, self.root, last_user)
         bus.publish("agent.status", {"agent_id": agent, "status": "running", "run_id": self.run_id})
 
@@ -152,7 +197,9 @@ class RunTracer(HookProvider):
         self.last_text[agent] = text
         with self._lock:
             self._settle_usage(event.agent)
-            self._end(f"agent:{agent}", output=text, tokens=tuple(self._agent_tokens.get(agent, [0, 0])))
+            t = self._agent_tokens.get(agent, [0, 0, 0, 0, 0.0])
+            self._end(f"agent:{agent}", output=text, tokens=(t[0], t[1]),
+                      attrs={"cache_read_tokens": t[2], "cache_write_tokens": t[3], "cost_usd": round(t[4], 6)})
         bus.publish("agent.status", {"agent_id": agent, "status": "idle", "run_id": self.run_id})
 
     def _before_model(self, event: BeforeModelCallEvent) -> None:
@@ -192,11 +239,6 @@ class RunTracer(HookProvider):
         with self._lock:
             self._start(f"tool:{tu.get('toolUseId')}", "handoff" if name == "handoff_to_agent" else "tool", name, agent,
                         self._agent_span.get(agent, self.root), tu.get("input"), attrs={"source": source})
-        if name == "handoff_to_agent":
-            inp = tu.get("input") or {}
-            with self._lock:
-                self.handoffs.append({"from": agent, "to": inp.get("agent_name"), "reason": str(inp.get("message", ""))[:500],
-                                      "ts": datetime.now(timezone.utc).isoformat()})
 
     def _after_tool(self, event: AfterToolCallEvent) -> None:
         tu = event.tool_use
@@ -212,10 +254,15 @@ class RunTracer(HookProvider):
             self.tool_calls += 1
             if status == "error":
                 self.errors += 1
+            if name == "handoff_to_agent" and status == "ok":  # a refused handoff is not a handoff
+                inp = tu.get("input") or {}
+                self.handoffs.append({"from": event.agent.name, "to": inp.get("agent_name"),
+                                      "reason": str(inp.get("message", ""))[:500],
+                                      "ts": datetime.now(timezone.utc).isoformat()})
             self._end(f"tool:{tu.get('toolUseId')}", status=status, output=_tool_result_text(event.result), error=error)
 
     def cost(self) -> float:
-        return self.tokens_in / 1e6 * self.price_in + self.tokens_out / 1e6 * self.price_out
+        return self.cost_usd
 
     def flush_totals(self) -> None:
         with session_scope() as db:
@@ -226,6 +273,10 @@ class RunTracer(HookProvider):
                 run.cost_usd = self.cost()
                 run.agents = list(self.agents)
                 run.handoffs = list(self.handoffs)
+            root = db.get(Span, self.root)
+            if root:
+                root.attributes = {**(root.attributes or {}), "cache_read_tokens": self.cache_read,
+                                   "cache_write_tokens": self.cache_write, "cost_usd": round(self.cost_usd, 6)}
 
 
 class ApprovalGate(HookProvider):
@@ -248,5 +299,31 @@ class ApprovalGate(HookProvider):
                                  "Use propose_action; the autonomy policy and human approvers decide execution.")
 
 
+class HandoffGuard(HookProvider):
+    """Holds a swarm agent to the handoffs its workflow step allows.
+
+    Strands' handoff tool accepts any agent in the swarm and lists them all to the model, so the allowed targets
+    in the system prompt are only advice. This refuses the rest, which keeps a stage (investigation before
+    response planning, say) from being skipped.
+    """
+
+    def __init__(self, allowed: list[str]):
+        self.allowed = list(allowed)
+
+    def register_hooks(self, registry: HookRegistry) -> None:
+        registry.add_callback(BeforeToolCallEvent, self._check)
+
+    def _check(self, event: BeforeToolCallEvent) -> None:
+        if event.tool_use.get("name") != "handoff_to_agent":
+            return
+        target = str((event.tool_use.get("input") or {}).get("agent_name", ""))
+        if target in self.allowed:
+            return
+        options = (f"You can hand off to: {', '.join(self.allowed)}." if self.allowed
+                   else "You are the last stage: finish with your summary.")
+        event.cancel_tool = f"This workflow does not allow a handoff from you to '{target}'. {options}"
+
+
 _PLATFORM = {"get_case", "search_cases", "create_case", "update_case", "add_entities", "link_mitre", "add_finding",
-             "propose_action", "list_actions", "save_report", "propose_detection", "skills"}
+             "propose_action", "list_actions", "save_report", "propose_detection", "skills", "read_skill_reference",
+             "retrieve_context"}

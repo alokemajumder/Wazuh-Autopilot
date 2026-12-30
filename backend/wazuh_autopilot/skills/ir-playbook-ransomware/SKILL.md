@@ -13,7 +13,8 @@ metadata:
 Severity **critical**. Speed matters more than completeness: isolate within **5 minutes** of confirmation,
 scope within **30 minutes**. MITRE ATT&CK: T1486 (encrypted for impact), T1490 (inhibit recovery),
 T1489 (service stop), T1070.001 (log clearing), T1567 (pre-encryption exfil). Rule IDs are from the stock
-Wazuh 4.14 ruleset (levels official). Full procedure and family indicators: `references/playbook.md`.
+Wazuh 4.14 ruleset (levels official). Full procedure and family indicators: `references/playbook.md`, read with
+`read_skill_reference` (list its sections first, then open only the ones you need).
 
 ## 1. Detection signals
 

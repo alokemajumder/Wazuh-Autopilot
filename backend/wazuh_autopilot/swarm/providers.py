@@ -13,6 +13,18 @@ def accepts_sampling_params(model_id: str) -> bool:
     return "claude" not in (model_id or "").lower()
 
 
+def _cache_config(cfg: dict):
+    """Prompt caching for the providers that take cache points (Claude on Bedrock, Anthropic or LiteLLM).
+
+    The system prompt, skill catalog and tool schemas are identical on every call an agent makes, and with
+    "auto" the SDK only places cache points where the model supports them. Off when model.prompt_cache is false."""
+    if cfg.get("prompt_cache") is False:
+        return None
+    from strands.models import CacheConfig
+
+    return CacheConfig(strategy="auto")
+
+
 def build_model(settings: dict, override: dict | None = None):
     cfg = dict(settings)
     if override:
@@ -34,6 +46,8 @@ def build_model(settings: dict, override: dict | None = None):
         if cfg.get("guardrail_id"):
             kwargs.update(guardrail_id=cfg["guardrail_id"], guardrail_version=cfg.get("guardrail_version") or "DRAFT",
                           guardrail_trace="enabled")
+        if cache := _cache_config(cfg):
+            kwargs["cache_config"] = cache
         return BedrockModel(**kwargs)
 
     params: dict[str, Any] = {"max_tokens": max_tokens}
@@ -43,8 +57,13 @@ def build_model(settings: dict, override: dict | None = None):
     if provider == "anthropic":
         from strands.models.anthropic import AnthropicModel
 
-        return AnthropicModel(client_args={"api_key": api_key}, model_id=model_id,
-                              max_tokens=max_tokens, params={k: v for k, v in params.items() if k != "max_tokens"})
+        extra = {"cache_config": cache} if (cache := _cache_config(cfg)) else {}
+        return AnthropicModel(client_args={"api_key": api_key}, model_id=model_id, max_tokens=max_tokens,
+                              params={k: v for k, v in params.items() if k != "max_tokens"}, **extra)
+
+    # Self-hosted and gateway models are not in the SDK's model table, so the context cap needs to be told
+    # how big their window is. Ollama takes it from num_ctx below.
+    window = {"context_window_limit": int(cfg["context_window"])} if cfg.get("context_window") else {}
 
     if provider in {"openai", "vllm", "nvidia_nim"}:
         from strands.models.openai import OpenAIModel
@@ -56,8 +75,7 @@ def build_model(settings: dict, override: dict | None = None):
             client_args["base_url"] = "http://vllm:8000/v1"
         elif provider == "nvidia_nim":
             client_args["base_url"] = "https://integrate.api.nvidia.com/v1"
-        return OpenAIModel(client_args=client_args,
-                           model_id=model_id, params=params)
+        return OpenAIModel(client_args=client_args, model_id=model_id, params=params, **window)
 
     if provider == "litellm":
         from strands.models.litellm import LiteLLMModel
@@ -67,7 +85,8 @@ def build_model(settings: dict, override: dict | None = None):
             client_args["api_key"] = api_key
         if base_url:
             client_args["api_base"] = base_url
-        return LiteLLMModel(client_args=client_args, model_id=model_id, params=params)
+        extra = {"cache_config": cache} if (cache := _cache_config(cfg)) else {}
+        return LiteLLMModel(client_args=client_args, model_id=model_id, params=params, **extra, **window)
 
     if provider == "ollama":
         from strands.models.ollama import OllamaModel

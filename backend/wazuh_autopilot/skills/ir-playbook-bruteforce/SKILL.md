@@ -14,7 +14,8 @@ Semi-automated: the swarm detects, investigates and proposes; the autonomy polic
 queue decide what executes. Default severity **high**, **critical** once a login succeeds.
 MITRE ATT&CK T1110 (.001 Password Guessing, .003 Password Spraying, .004 Credential Stuffing).
 Rule IDs below are from the stock Wazuh 4.14 ruleset; levels are the official ones.
-Full procedure: `references/playbook.md`.
+Full procedure: `references/playbook.md`, read with
+`read_skill_reference` (list its sections first, then open only the ones you need).
 
 ## 1. Detection signals
 

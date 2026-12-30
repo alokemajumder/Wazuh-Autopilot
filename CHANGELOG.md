@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Prompt caching.** The system prompt, skill catalog and tool schemas (2k–7k tokens per agent) were resent in full on every model call. They are now cached on Bedrock, Anthropic and LiteLLM (`model.prompt_cache`, on by default), and tools are sent in a stable order so the cached prefix holds. Cached tokens are recorded per span and priced at the cache rates; costing them at the full input rate would have overstated spend.
+- **Tool result cap.** A tool result over `swarm.tool_result_max_tokens` (default 4000) reaches the agent as a preview it can page through with `retrieve_context`. A default `get_wazuh_alerts` call returns about 12k tokens that used to stay in the conversation for the rest of the turn.
+- `read_skill_reference`. The seven IR playbook skills pointed at `references/playbook.md`, which no agent had a tool to open. Agents carrying a playbook can now list its sections and read one at a time (12,000 characters at most).
+- **Evals for every agent and for whole workflows.** 15 suites (18 cases), up from 4 (6): one or more per agent, plus the incident-response swarm, the alert-triage graph and the commander sweep run end to end. New case checks: `expected_skills`, `workflow`/`payload`, `expected_agents`, `forbidden_agents`. `POST /evals/suites/{id}/run?trials=N` repeats each case; results carry trials, pass rate, mean tokens and time per case, shown on the Evals page.
+- **Model tiering.** `model.fast_model_id` puts the agents in `model.fast_model_agents` on a cheaper model, with its own prices. Off until a model is set.
+- **Lane selection with a decision model.** `ingestion.lane_classifier: "llm"` asks a Strands `LLMDecisionModel` one yes/no question about a medium alert and can escalate it to the full swarm. Escalate-only, off by default.
+- The six report-writing agents get 8,192 output tokens. A long hunt or compliance report was cut at the global 4,096.
+
+### Fixed
+- **Handoffs outside a workflow's edges.** The allowed targets were only written into the prompt; the Strands swarm tool accepts any agent, so triage could hand straight to the IR lead. A hook now refuses a handoff the step does not list.
+- Graph workflows ignored the per-agent timeout.
+- Alert payloads over 12,000 characters were cut mid-JSON before reaching the entry agent. They are now compact JSON, shortened field by field.
+- The skill catalog in each prompt listed server filesystem paths.
 - **Wazuh MCP Server 5.3.0.** Agents get its new read tools when the server has them: `get_entity_timeline` and `get_attack_chains` (correlation, investigation, threat hunter; the timeline also for threat intel), `get_vulnerability_priorities` and `check_vulnerability_pipeline` (vulnerability manager; the pipeline check also for the platform engineer), `check_index_schema` (platform engineer) and the opt-in `lookup_threat_intel` (threat intel). 5.2.x servers still work. The `wazuh-mcp-querying` skill covers the new tools and the completeness notice. `mock-wazuh` implements the five default ones (61 tools) and reports `5.3.0-mock`.
 - `GET /settings/ingest-key` and a **Reveal saved key** button under Settings → Ingestion. The webhook key was masked everywhere, so it could not be copied into the Wazuh integration.
 - Alerts, Incidents, Runs and Audit page through their results; they showed the newest 200 rows under a larger total.

@@ -58,6 +58,10 @@ def _sync_roster(db: Session) -> None:
             new_state["agents"][a["id"]] = {f: a[f] for f in AGENT_SYNC_FIELDS}
         else:
             new_state["agents"][a["id"]] = _sync_row(row, a, state.get("agents", {}).get(a["id"], {}), AGENT_SYNC_FIELDS)
+            # max_tokens was never synced, so there is no record of what was applied before: fill it only
+            # where nobody has set one.
+            if row.max_tokens is None and a.get("max_tokens"):
+                row.max_tokens = a["max_tokens"]
     for i, w in enumerate(WORKFLOWS):
         row = db.get(Workflow, w["id"])
         if not row:

@@ -28,14 +28,14 @@ Wazuh Autopilot is one Python service (FastAPI + [Strands Agents](https://strand
 | Platform tools | `backend/wazuh_autopilot/swarm/tools.py` | Case, entity, ATT&CK, finding, action-proposal, report and detection tools, attributed to the calling agent and run |
 | Policy engine | `backend/wazuh_autopilot/policy.py` | Decides whether a proposal is refused, needs a human, or can run autonomously |
 | Executor | `backend/wazuh_autopilot/executor.py` | Runs approved actions through MCP, verifies with `wazuh_check_*`, rolls back, and starts the Responder's post-action workflow |
-| Tracing | `backend/wazuh_autopilot/swarm/telemetry.py` | Strands hooks → spans (agent, model, tool, handoff, guardrail) with tokens and latency; live SSE; optional OTLP export |
+| Tracing | `backend/wazuh_autopilot/swarm/telemetry.py` | Strands hooks → spans (agent, model, tool, handoff, guardrail) with tokens (cached tokens counted and priced separately) and latency; refuses handoffs outside the workflow's edges; live SSE; optional OTLP export |
 | Evals | `backend/wazuh_autopilot/evals.py` | `strands-agents-evals` suites run in dry-run mode |
 | Console | `ui/` | Vite + React + Tailwind, served by the backend |
 
 ## Incident lifecycle
 
 1. An alert at or above `min_level` arrives. If an open incident with the same rule and source was updated within `group_window_min`, the alert joins it. Otherwise a new incident (`INC-0001`, …) is opened with initial entities and ATT&CK techniques from the alert.
-2. The matching alert workflow starts: **Alert → Containment** (swarm) for high and critical, **Alert triage** (graph) for medium.
+2. The matching alert workflow starts: **Alert → Containment** (swarm) for high and critical, **Alert triage** (graph) for medium. With `ingestion.lane_classifier: "llm"`, a medium alert is first put to a Strands decision model as one yes/no question, and a yes moves it up to the swarm. It only escalates: no, uncertain or an error keeps the severity-based workflow.
 3. Agents query Wazuh through MCP, record entities, ATT&CK techniques and findings, hand off to each other, and the IR lead calls `propose_action`.
 4. The policy engine refuses the proposal (observe mode, protected target, disabled action), queues it for a human, or approves it autonomously.
 5. The executor runs approved actions, verifies them on the endpoint, records the result, and starts the Responder's verification workflow. Everything is written to the audit log and the incident timeline.

@@ -110,6 +110,17 @@ export default function Settings() {
                 <input className="input" type="number" min={0} disabled={!editable} value={s.ingestion.group_window_min} onChange={(e) => set("ingestion", { group_window_min: Number(e.target.value) })} />
               </Field>
             </div>
+            <Field label="Workflow selection" hint="Severity picks the workflow. With the model check on, one extra yes/no model call per medium alert can move it up to the full investigation; it can never move an alert down.">
+              <Select
+                disabled={!editable}
+                value={s.ingestion.lane_classifier ?? "off"}
+                onChange={(v) => set("ingestion", { lane_classifier: v as "off" | "llm" })}
+                options={[
+                  { value: "off", label: "By severity only" },
+                  { value: "llm", label: "By severity, and let the model escalate" },
+                ]}
+              />
+            </Field>
             <Field
               label="Webhook ingest key"
               hint="Send as the X-Autopilot-Ingest-Key header from your Wazuh integration script. The saved key is shown masked; type a new one to replace it."
@@ -151,6 +162,12 @@ export default function Settings() {
               </Field>
               <Field label="Max concurrent runs">
                 <input className="input" type="number" min={1} disabled={!editable} value={s.swarm.max_concurrent_runs} onChange={(e) => set("swarm", { max_concurrent_runs: Number(e.target.value) })} />
+              </Field>
+              <Field label="Tool result cap (tokens)" hint="A larger result reaches the agent as a preview it can page through. 0 turns the cap off.">
+                <input className="input" type="number" min={0} step={500} disabled={!editable} value={s.swarm.tool_result_max_tokens ?? 4000} onChange={(e) => set("swarm", { tool_result_max_tokens: Number(e.target.value) })} />
+              </Field>
+              <Field label="Preview size (tokens)">
+                <input className="input" type="number" min={100} step={100} disabled={!editable} value={s.swarm.tool_result_preview_tokens ?? 2000} onChange={(e) => set("swarm", { tool_result_preview_tokens: Number(e.target.value) })} />
               </Field>
             </div>
           </Section>
@@ -302,6 +319,28 @@ function ModelsTab({ s, set, editable }: { s: SettingsT; set: SetFn; editable: b
           </button>
         </div>
         {res && <ModelResult r={res} />}
+      </Section>
+      <Section title="Cost controls" desc="Prompt caching and a cheaper model for the agents that route and summarise. Run the eval suites before and after changing these.">
+        <Toggle
+          checked={s.model.prompt_cache !== false}
+          disabled={!editable}
+          onChange={(v) => set("model", { prompt_cache: v })}
+          label="Cache the fixed part of each prompt (Bedrock, Anthropic, LiteLLM)"
+        />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Fast model ID" hint="Same provider as above. Leave empty to run every agent on the main model.">
+            <input className="input font-mono" disabled={!editable} value={s.model.fast_model_id ?? ""} onChange={(e) => set("model", { fast_model_id: e.target.value })} />
+          </Field>
+          <Field label="Agents on the fast model" hint="Agent IDs. An agent with its own model override keeps it.">
+            <TagInput value={s.model.fast_model_agents ?? []} onChange={(v) => set("model", { fast_model_agents: v })} disabled={!editable} />
+          </Field>
+          <Field label="Fast model price per 1M input tokens (USD)">
+            <input className="input" type="number" step="0.01" min={0} disabled={!editable} value={s.model.fast_price_in_per_mtok ?? ""} onChange={(e) => set("model", { fast_price_in_per_mtok: e.target.value === "" ? null : Number(e.target.value) })} />
+          </Field>
+          <Field label="Fast model price per 1M output tokens (USD)">
+            <input className="input" type="number" step="0.01" min={0} disabled={!editable} value={s.model.fast_price_out_per_mtok ?? ""} onChange={(e) => set("model", { fast_price_out_per_mtok: e.target.value === "" ? null : Number(e.target.value) })} />
+          </Field>
+        </div>
       </Section>
     </>
   );

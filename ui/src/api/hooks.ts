@@ -189,7 +189,7 @@ export const useEvalRuns = (suite_id?: string) =>
 export function useRunEval() {
   const inv = useInvalidate();
   return useMutation({
-    mutationFn: (id: string) => api.post<T.EvalRun>(`/evals/suites/${id}/run`),
+    mutationFn: ({ id, trials = 1 }: { id: string; trials?: number }) => api.post<T.EvalRun>(`/evals/suites/${id}/run?trials=${trials}`),
     onSuccess: () => inv(["evals"]),
   });
 }

@@ -13,7 +13,8 @@ metadata:
 Severity **critical** when escalation succeeds. MITRE ATT&CK TA0004: T1548 (.001 SUID, .002 UAC bypass,
 .003 sudo), T1068 (exploitation), T1055 (process injection), T1053.003 (cron), T1543 (services),
 T1547.006 (kernel modules), T1098 / T1484 (account and group changes). Rule IDs are from the stock Wazuh 4.14
-ruleset (levels official). Full procedure and forensic commands: `references/playbook.md`.
+ruleset (levels official). Full procedure and forensic commands: `references/playbook.md`, read with
+`read_skill_reference` (list its sections first, then open only the ones you need).
 
 ## 1. Detection signals
 

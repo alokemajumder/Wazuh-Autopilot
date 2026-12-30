@@ -51,6 +51,10 @@ Optional compose profiles: `--profile ollama`, `--profile vllm` (NVIDIA GPU), `-
 
 Alerts at or above `min_level` (default 10) become incidents, grouped by rule and source within `group_window_min`. High and critical incidents start **Alert → Containment**; medium ones start **Alert triage**. `max_runs_per_hour` (default 30) caps LLM spend during alert storms. Incidents beyond the cap are still opened and can be run manually.
 
+Severity alone sends every medium alert down the two-step triage pipeline. **Settings → Ingestion → Workflow selection** (`lane_classifier: "llm"`, off by default) adds one short model call per medium alert, on the fast model if one is set, that can move the alert up to **Alert → Containment**. It cannot move an alert down or skip a run, and if the call fails the severity choice stands.
+
+Model cost settings (prompt caching, the tool result cap, a fast model for routing agents) are described in [AGENTS_AND_SKILLS.md](AGENTS_AND_SKILLS.md#token-cost). Prompt caching is on by default; the fast model is off until you set one. Run the eval suites with several trials before and after changing them.
+
 ## Hardening checklist
 
 - Set strong `POSTGRES_PASSWORD` and `AUTOPILOT_SECRET_KEY`. Keep `.env` at mode 600.
